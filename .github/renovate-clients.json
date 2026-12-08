@@ -1,0 +1,66 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Ethereum clients in versions.env (geth, prysm, mev-boost), kept for later: they are updated by hand, since a release can change the flags the node passes. Renovate reads none of this until it is copied into renovate.json. Notes in renovate-clients.md.",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "geth's release and the commit of its tag, which the archive name carries",
+      "managerFilePatterns": [
+        "/(^|/)versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)GETH_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\nGETH_COMMIT=(?<currentDigest>[0-9a-f]{8}(?:[0-9a-f]{32})?)(?:\\n|$)"
+      ],
+      "depNameTemplate": "geth",
+      "packageNameTemplate": "ethereum/go-ethereum",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "prysm's release",
+      "managerFilePatterns": [
+        "/(^|/)versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)PRYSM_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:\\n|$)"
+      ],
+      "depNameTemplate": "prysm",
+      "packageNameTemplate": "prysmaticlabs/prysm",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "mev-boost's release, tagged with two parts or three",
+      "managerFilePatterns": [
+        "/(^|/)versions\\.env$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\n)MEVBOOST_VERSION=(?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)(?:\\n|$)"
+      ],
+      "depNameTemplate": "mev-boost",
+      "packageNameTemplate": "flashbots/mev-boost",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+(?:\\.\\d+)?)$",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The clients in one pull request that never merges itself, so each release's flag changes are read first",
+      "matchDepNames": [
+        "geth",
+        "prysm",
+        "mev-boost"
+      ],
+      "groupName": "ethereum clients",
+      "automerge": false,
+      "prBodyNotes": [
+        "Read each client's release notes for changed, renamed, or removed flags before merging."
+      ]
+    }
+  ]
+}
