@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from itertools import chain
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -48,6 +49,14 @@ class MockEnvironment(Environment):
 
     def should_manage_snapshots(self) -> bool:
         return self._snapshots
+
+
+def ended_output(output: bytes = b""):
+    """Return the stdout of a process that has written the output and ended."""
+    read_end, write_end = os.pipe()
+    os.write(write_end, output)
+    os.close(write_end)
+    return os.fdopen(read_end, "rb")
 
 
 @pytest.fixture
@@ -370,7 +379,7 @@ class TestNodeValidatorRestart:
             process = MagicMock(pid=pid)
             process.poll.return_value = None
             node.processes.append({"process": process, "prefix": prefix})
-        node.streams = [MagicMock(prefix=prefix) for prefix in prefixes]
+        node.streams = [MagicMock(prefix=prefix, closed=True) for prefix in prefixes]
 
     def test_the_wait_is_four_epochs(self):
         """After a shorter one, the new validator's check can find the old one's votes."""
@@ -409,22 +418,19 @@ class TestNodeValidatorRestart:
         old_processes, old_streams = list(processes), list(streams)
         old = processes[2]["process"]
         old.poll.return_value = 0
-        squeeze = mocker.patch.object(node, "_squeeze_logs")
-        new = MagicMock(pid=5)
-        new.stdout.readline.return_value = b"new validator\n"
+        new = MagicMock(pid=5, stdout=ended_output(b"new validator\n"))
         mocker.patch.object(node, "_validation", return_value=new)
         node.runner_failed_at = 0.0
 
         node._restart_validator()
 
         old.send_signal.assert_called_once_with(signal.SIGINT)
-        squeeze.assert_called_once_with([old_processes[2]])
         assert node.processes is processes
         assert node.streams is streams
         assert processes[2] == {"process": new, "prefix": "(( _VALIDATION ))"}
         assert isinstance(streams[2], PrefixedStream)
         assert streams[2].prefix == "(( _VALIDATION ))"
-        assert streams[2].readline() == b"new validator\n"
+        assert list(streams[2].read_lines()) == [b"new validator"]
         for i in (0, 1, 3):
             assert processes[i] is old_processes[i]
             assert streams[i] is old_streams[i]
@@ -439,7 +445,6 @@ class TestNodeValidatorRestart:
                 old.poll.return_value = -9
 
         old.send_signal.side_effect = end
-        mocker.patch.object(node, "_squeeze_logs")
         mocker.patch.object(node, "_validation", return_value=MagicMock())
 
         node._restart_validator()
@@ -451,13 +456,11 @@ class TestNodeValidatorRestart:
         """It gets no successor beside it, and the node doesn't hang on its output."""
         self._running(node)
         processes = list(node.processes)
-        squeeze = mocker.patch.object(node, "_squeeze_logs")
         start = mocker.patch.object(node, "_validation", return_value=MagicMock())
 
         node._restart_validator()
 
         start.assert_not_called()
-        squeeze.assert_not_called()
         assert node.processes == processes
         assert node.runner_failed_at == clock.now == 1000.0 + 2 * KILL_TIME
 
@@ -541,7 +544,6 @@ class TestNodeValidatorRestart:
         def alive():
             process = MagicMock()
             process.poll.return_value = None
-            process.stdout.readline.return_value = b""
             return process
 
         return SimpleNamespace(
@@ -569,7 +571,6 @@ class TestNodeValidatorRestart:
         others = [node.processes[i] for i in (0, 1, 3)]
         validator = node.processes[2]["process"]
         validator.send_signal.side_effect = lambda _: setattr(validator.poll, "return_value", 0)
-        validator.stdout.readline.return_value = b""
 
         def batches():
             yield [self.DOPPELGANGER]
@@ -622,13 +623,12 @@ class TestNodeValidatorRestart:
         mock_log.assert_called_once()
         clients.validation.assert_not_called()
 
-    def test_output_drained_from_a_stopped_validator_can_halt_it(self, node, mocker, clock):
+    def test_output_drained_from_a_stopped_validator_can_halt_it(self, node, mocker):
         """The last lines of a validator that a restart stops are checked as well."""
         self._running(node)
-        validator = node.processes[2]["process"]
-        validator.poll.return_value = 0
+        node.processes[2]["process"].poll.return_value = 0
         line = self.DOPPELGANGER.removeprefix("(( _VALIDATION )) ").encode()
-        validator.stdout.readline.side_effect = [line, b""]
+        node.streams[2] = PrefixedStream(ended_output(line), "(( _VALIDATION ))")
         start = mocker.patch.object(node, "_validation")
 
         node._restart_validator()
@@ -636,6 +636,23 @@ class TestNodeValidatorRestart:
         start.assert_not_called()
         assert node.validator_halted is True
         assert len(node.processes) == len(node.streams) == 3
+
+    def test_a_line_in_two_parts_halts_the_validator(self, node):
+        """The halt depends on one line, and a stop can begin in the middle of it."""
+        line = self.DOPPELGANGER.removeprefix("(( _VALIDATION )) ").encode()
+        cut = line.index(b"ganger check")
+        code = f"""
+import os, time
+os.write(1, {line[:cut]})
+time.sleep(0.3)
+os.write(1, {line[cut:]})
+"""
+        node._add_process(node._run_cmd([sys.executable, "-c", code]), "(( _VALIDATION ))")
+
+        assert node._stream_logs(node._ready_streams(node.streams, timeout=10)) == []
+        assert node._wait_for_exit(node.processes, node.streams) is True
+
+        assert node.validator_halted is True
 
     @pytest.mark.parametrize(
         "log",
@@ -696,40 +713,17 @@ class TestNodeGracefulShutdown:
         env = MockEnvironment(logs_path=str(logs_file))
         return Node(env=env, snapshot=NoOpSnapshotManager())
 
-    def test_handle_gracefully_calls_interrupt(self, node, mocker):
-        """Verify interrupt is called during graceful shutdown."""
-        mock_interrupt = mocker.patch.object(node, "_interrupt")
-        mocker.patch.object(node, "_terminate")
-        mocker.patch.object(node, "_kill")
-        mocker.patch.object(node, "_all_processes_are_dead", return_value=True)
-        mocker.patch.object(node, "_squeeze_logs")
-
-        node._handle_gracefully([], hard=True)
-
-        mock_interrupt.assert_called_once()
-
-    def test_handle_gracefully_squeezes_logs(self, node, mocker):
-        """Verify logs are squeezed at end of graceful shutdown."""
-        mocker.patch.object(node, "_interrupt")
-        mocker.patch.object(node, "_terminate")
-        mocker.patch.object(node, "_kill")
-        mocker.patch.object(node, "_all_processes_are_dead", return_value=True)
-        mock_squeeze = mocker.patch.object(node, "_squeeze_logs")
-
-        node._handle_gracefully([], hard=True)
-
-        mock_squeeze.assert_called_once()
-
     @pytest.mark.parametrize(
         ("ends_on", "sent"),
         [
             (signal.SIGINT, [signal.SIGINT]),
             (signal.SIGTERM, [signal.SIGINT, signal.SIGTERM]),
             (signal.SIGKILL, [signal.SIGINT, signal.SIGTERM, signal.SIGKILL]),
+            (None, [signal.SIGINT, signal.SIGTERM, signal.SIGKILL]),
         ],
     )
-    def test_each_signal_gets_kill_time_before_the_next(self, node, mocker, clock, ends_on, sent):
-        mocker.patch.object(node, "_squeeze_logs")
+    def test_each_signal_gets_kill_time_to_work(self, node, clock, ends_on, sent):
+        """A stop also ends when a client outlives them all."""
         signals = []
 
         def client():
@@ -747,10 +741,11 @@ class TestNodeGracefulShutdown:
         for _ in range(2):
             node._add_process(client(), "PREFIX")
 
-        node._handle_gracefully(node.processes, hard=False)
+        assert node._handle_gracefully(hard=False) is (ends_on is not None)
 
         times = {sig: 1000.0 + i * KILL_TIME for i, sig in enumerate(sent)}
         assert signals == [(sig, times[sig]) for sig in sent for _ in range(2)]
+        assert clock.now == times[sent[-1]] + (KILL_TIME if ends_on is None else 0)
 
     def test_a_client_can_write_more_than_a_pipe_holds_while_it_stops(self, node, mocker, capsys):
         """It waits for a reader once the pipe is full, so it ends only if somebody reads."""
@@ -772,7 +767,7 @@ time.sleep(60)
         node._add_process(process, "PREFIX")
         assert process.stdout.readline() == b"ready\n"
 
-        node._handle_gracefully(node.processes, hard=False)
+        assert node._handle_gracefully(hard=False) is True
 
         assert process.wait() == 0
         assert capsys.readouterr().out.count("PREFIX last line") == 200
@@ -786,6 +781,18 @@ time.sleep(60)
 
         assert node._wait_for_exit(node.processes, node.streams) is True
         assert spy.call_count < 5
+
+    def test_a_pipe_that_outlives_its_process_holds_nothing_up(self, node, capsys):
+        """A client's child keeps the pipe open for as long as it runs."""
+        process = node._run_cmd(["sh", "-c", "echo last line; sleep 5 &"])
+        node._add_process(process, "PREFIX")
+        process.wait()
+        start = monotonic()
+
+        assert node._handle_gracefully(hard=False) is True
+
+        assert monotonic() - start < 4
+        assert "PREFIX last line" in capsys.readouterr().out
 
     def test_stop_sets_kill_in_progress(self, node, mocker):
         """Verify stop sets the kill_in_progress flag."""
@@ -894,9 +901,10 @@ class TestNodeRun:
             clock.now += uptime
             return []
 
-        def stop(*_, **__):
+        def stop(**_):
             clock.now += 5
             events.append(("stop", clock.now))
+            return True
 
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node, "_start", side_effect=start)
@@ -910,6 +918,43 @@ class TestNodeRun:
 
         stopped = 1000.0 + uptime + 5
         assert events == [("start", 1000.0), ("stop", stopped), ("start", stopped + pause)]
+
+    def test_no_client_starts_beside_one_that_outlives_sigkill(self, node, mocker, clock):
+        """On a stuck disk the old validator and a new one could sign the same duties."""
+        ends_at = 1000.0 + 10 * KILL_TIME
+        starts = []
+
+        def start():
+            starts.append(clock.now)
+            if len(starts) > 1:
+                raise KeyboardInterrupt
+            node._add_process(MagicMock(), "ENDED")
+            stuck = MagicMock()
+            stuck.poll.side_effect = lambda: -9 if clock.now >= ends_at else None
+            node._add_process(stuck, "STUCK")
+            return node.processes, node.streams
+
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", side_effect=start)
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        assert starts == [1000.0, ends_at + RESTART_WAIT]
+
+    def test_a_closed_pipe_does_not_keep_the_loop_busy(self, node, mocker):
+        """select() reports the end of a pipe at once, every time."""
+        code = "import os, time; os.close(1); os.close(2); time.sleep(0.5)"
+        node._add_process(node._run_cmd([sys.executable, "-c", code]), "PREFIX")
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch.object(node, "_handle_gracefully", side_effect=KeyboardInterrupt)
+        spy = mocker.spy(select, "select")
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        assert spy.call_count < 5
 
     def test_run_checks_snapshot_update(self, node, mocker):
         """Test run checks snapshot update on start."""
@@ -1231,9 +1276,8 @@ class TestNodeStart:
         mocker.patch("staker.node.exit", side_effect=SystemExit)
 
         def process():
-            process = MagicMock()
+            process = MagicMock(stdout=ended_output())
             process.poll.return_value = None
-            process.stdout.readline.return_value = b""
             process.send_signal.side_effect = lambda _: setattr(process.poll, "return_value", 0)
             return process
 
@@ -1281,11 +1325,11 @@ class TestNodeStreamLogs:
     def test_stream_logs_processes_multiple_streams(self, node, mocker):
         mock_stream1 = MagicMock()
         mock_stream1.prefix = "PRE1"
-        mock_stream1.readline.return_value = b"log1\n"
+        mock_stream1.read_lines.return_value = [b"log1"]
 
         mock_stream2 = MagicMock()
         mock_stream2.prefix = "PRE2"
-        mock_stream2.readline.return_value = b"log2\n"
+        mock_stream2.read_lines.return_value = [b"log2"]
 
         result = node._stream_logs([mock_stream1, mock_stream2])
 
@@ -1309,57 +1353,31 @@ class TestNodeStreamLogs:
 
         assert logs == ["PREFIX one", "PREFIX two", "PREFIX three"]
 
-    def test_squeeze_logs_drains_all_output(self, node, mocker):
-        mock_stream = MagicMock()
-        mock_stream.prefix = "TEST"
-        mock_stream.readline.side_effect = [b"line1\n", b"line2\n", b""]
-
-        mock_proc = MagicMock()
-        mock_proc.stdout = mock_stream
-
-        node._squeeze_logs([{"process": mock_proc, "prefix": "TEST"}])
-
-        # Verify readline was called until empty
-        assert mock_stream.readline.call_count == 3
-
 
 class TestPrefixedStream:
-    """Tests for the PrefixedStream wrapper."""
+    """Tests for the reading of whole lines."""
 
-    def test_readline_delegates_to_inner_stream(self):
-        """Test readline() delegates to the wrapped stream."""
-        from staker.node import PrefixedStream
+    def test_a_line_stays_whole_over_two_reads(self):
+        read_end, write_end = os.pipe()
+        stream = PrefixedStream(os.fdopen(read_end, "rb"), "PREFIX")
 
-        inner = MagicMock()
-        inner.readline.return_value = b"hello\n"
-        stream = PrefixedStream(inner, "PREFIX")
+        os.write(write_end, b"one\ntw")
+        assert list(stream.read_lines()) == [b"one"]
+        os.write(write_end, b"o\nthree")
+        os.close(write_end)
+        assert list(stream.read_lines()) == [b"two"]
+        assert stream.closed is False
+        # The last line needs no line break
+        assert list(stream.read_lines()) == [b"three"]
+        assert stream.closed is True
 
-        result = stream.readline()
+    def test_a_stop_in_the_middle_of_a_burst_loses_no_line(self):
+        """A signal's handler reads on where it has interrupted the caller."""
+        stream = PrefixedStream(ended_output(b"one\ntwo\nthree\n"), "PREFIX")
 
-        assert result == b"hello\n"
-        inner.readline.assert_called_once()
+        first = next(stream.read_lines())
 
-    def test_fileno_delegates_to_inner_stream(self):
-        """Test fileno() delegates to the wrapped stream."""
-        from staker.node import PrefixedStream
-
-        inner = MagicMock()
-        inner.fileno.return_value = 5
-        stream = PrefixedStream(inner, "PREFIX")
-
-        result = stream.fileno()
-
-        assert result == 5
-        inner.fileno.assert_called_once()
-
-    def test_prefix_attribute(self):
-        """Test prefix is stored correctly."""
-        from staker.node import PrefixedStream
-
-        inner = MagicMock()
-        stream = PrefixedStream(inner, "+++ GETH +++")
-
-        assert stream.prefix == "+++ GETH +++"
+        assert [first, *stream.read_lines()][:3] == [b"one", b"two", b"three"]
 
 
 class TestConsensusCheckpointFailure:
