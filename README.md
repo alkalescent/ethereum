@@ -184,10 +184,11 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 
 **Wait 26 minutes between the end of the old node and the start of the new version.** The first start of v0.6.1 or later finds the validator's database folder, `~/.eth2validators/db`, empty. The check then takes the last attestations of your own old node for another validator's, and the node halts the validator, unless four epochs have passed since. The same holds for any other start with that folder empty.
 
-1. Build the new version while the old node still runs: `make build`.
-2. Stop the old node: `make kill`.
-3. **Wait 26 minutes** (four epochs).
-4. Start the new version: `make run`.
+1. Check that `versions.env` names no older Geth or Prysm than the old node runs. An older client may not read a newer one's database.
+2. Build the new version while the old node still runs: `make build`.
+3. Stop the old node: `make kill`.
+4. **Wait 26 minutes** (four epochs).
+5. Start the new version: `make run`.
 
 An ordinary restart needs no wait. The database protects the keys from signing twice, and the check skips keys that it shows as active in the last epochs.
 
