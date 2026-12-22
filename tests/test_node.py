@@ -73,6 +73,16 @@ def clock(mocker):
     return clock
 
 
+@pytest.fixture
+def node(mocker, tmp_path):
+    """Return a node that runs on Hoodi, outside the container and without a VPN."""
+    mocker.patch("staker.node.DOCKER", False)
+    mocker.patch("staker.node.DEV", True)
+    mocker.patch("staker.node.VPN", False)
+    env = MockEnvironment(logs_path=str(tmp_path / "logs.txt"))
+    return Node(env=env, snapshot=NoOpSnapshotManager())
+
+
 class TestNodeInit:
     """Tests for Node initialization."""
 
@@ -132,14 +142,6 @@ class TestNodeInit:
 class TestNodeProcesses:
     """Tests for Node process management."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     def test_run_cmd_starts_process(self, node, mocker):
         mock_popen = MagicMock()
         mocker.patch("staker.node.subprocess.Popen", return_value=mock_popen)
@@ -163,14 +165,6 @@ class TestNodeProcesses:
 
 class TestNodeLogging:
     """Tests for Node logging functionality."""
-
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file), colored=True)
-        return Node(env=env, snapshot=NoOpSnapshotManager())
 
     def test_print_line_writes_to_file(self, node):
         node._print_line("PREFIX", b"test message\n")
@@ -228,14 +222,6 @@ class TestNodeLogging:
 class TestNodeProcessState:
     """Tests for Node process state checking."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     def test_all_processes_are_dead_true(self, node):
         mock_proc1 = MagicMock()
         mock_proc1.poll.return_value = 0  # Dead
@@ -278,14 +264,6 @@ class TestNodeProcessState:
 class TestNodeErrorHandling:
     """Tests for Node error detection."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     def test_finds_a_backfill_failure(self, node):
         logs = ["Normal log", "Beacon backfilling failed error", "Another log"]
 
@@ -307,14 +285,6 @@ class TestNodeValidatorRestart:
         'error="could not succeed with doppelganger check: Duplicate instances exists in the '
         'network for validator keys: [0x8000]"'
     )
-
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
 
     @staticmethod
     def _running(node):
@@ -431,7 +401,6 @@ class TestNodeValidatorRestart:
         assert node.processes[-1]["process"] is new
 
     def test_start_clears_a_recorded_failure(self, node, mocker):
-        mocker.patch("staker.node.VPN", False)
         for name in ("_execution", "_consensus", "_validation", "_mev"):
             mocker.patch.object(node, name, return_value=MagicMock())
         node.runner_failed_at = 1000.0
@@ -471,7 +440,6 @@ class TestNodeValidatorRestart:
     @pytest.fixture
     def clients(self, node, mocker):
         """Patch the four clients to start as live, silent processes."""
-        mocker.patch("staker.node.VPN", False)
 
         def alive():
             process = MagicMock()
@@ -661,14 +629,6 @@ os.write(1, {line[cut:]})
 class TestNodeGracefulShutdown:
     """Tests for graceful shutdown handling."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     @pytest.mark.parametrize(
         ("ends_on", "sent"),
         [
@@ -814,14 +774,6 @@ time.sleep(60)
 class TestNodeRun:
     """Tests for the main run loop."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     def test_run_starts_processes(self, node, mocker):
         """Test run starts all processes."""
         mocker.patch.object(node.snapshot, "backup")
@@ -961,14 +913,6 @@ class TestNodeVPNWait:
     HOST = "192.0.2.1"
     VPN = "198.51.100.1"
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     @pytest.mark.parametrize(
         ("answers", "vpns"),
         [
@@ -1029,22 +973,21 @@ class TestNodeVPNWait:
 class TestNodeClientProcesses:
     """Tests for Ethereum client process methods."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", True)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
+    @pytest.mark.parametrize(("dev", "network"), [(True, "hoodi"), (False, "mainnet")])
+    @pytest.mark.parametrize("client", ["_execution", "_consensus", "_validation", "_mev"])
+    def test_every_client_is_on_the_same_network(self, node, mocker, dev, network, client):
+        mocker.patch("staker.node.DEV", dev)
+        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
+        node = Node(env=node.env, snapshot=NoOpSnapshotManager())
+        mock_run = mocker.patch.object(node, "_run_cmd")
 
-    def test_execution_includes_hoodi_for_dev(self, node, mocker):
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._execution()
+        getattr(node, client)()
 
-        call_args = mock_run.call_args[0][0]
-        assert "--hoodi" in call_args
+        flags = {arg.lstrip("-") for arg in mock_run.call_args[0][0]}
+        assert flags & {"hoodi", "mainnet"} == {network}
 
     def test_execution_includes_datadir_for_docker(self, node, mocker):
+        mocker.patch("staker.node.DOCKER", True)
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
         node._execution()
 
@@ -1083,6 +1026,7 @@ class TestNodeClientProcesses:
 
     def test_validation_leaves_database_path_to_prysm(self, node, mocker):
         """A --datadir away from the database Prysm uses today would start it empty."""
+        mocker.patch("staker.node.DOCKER", True)
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
         node._validation()
 
@@ -1101,66 +1045,8 @@ class TestNodeClientProcesses:
         assert "relay1" in call_args[relay_arg_idx]
 
 
-class TestNodeProductionMode:
-    """Tests for production mode (DEV=False)."""
-
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", True)
-        mocker.patch("staker.node.DEV", False)  # Production mode
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
-    def test_execution_includes_mainnet(self, node, mocker):
-        """Test execution uses --mainnet in production."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._execution()
-
-        call_args = mock_run.call_args[0][0]
-        assert "--mainnet" in call_args
-        assert "--hoodi" not in call_args
-
-    def test_consensus_includes_mainnet(self, node, mocker):
-        """Test consensus uses --mainnet in production."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
-        node._consensus()
-
-        call_args = mock_run.call_args[0][0]
-        assert "--mainnet" in call_args
-        assert "--hoodi" not in call_args
-
-    def test_validation_includes_mainnet(self, node, mocker):
-        """Test validation uses --mainnet in production."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._validation()
-
-        call_args = mock_run.call_args[0][0]
-        assert "--mainnet" in call_args
-        assert "--hoodi" not in call_args
-
-    def test_mev_includes_mainnet(self, node, mocker):
-        """Test mev-boost uses -mainnet in production."""
-        node.relays = ["http://relay"]
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._mev()
-
-        call_args = mock_run.call_args[0][0]
-        assert "-mainnet" in call_args
-        assert "-hoodi" not in call_args
-
-
 class TestNodeVPN:
     """Tests for VPN handling."""
-
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
 
     def test_vpn_creates_creds_file(self, node, mocker, tmp_path):
         """Test VPN creates secure temp file with credentials."""
@@ -1188,15 +1074,6 @@ class TestNodeVPN:
 
 class TestNodeStart:
     """Tests for the start method."""
-
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        mocker.patch("staker.node.VPN", False)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
 
     def test_start_runs_the_vpn_and_then_the_clients(self, node, mocker):
         mocker.patch("staker.node.VPN", True)
@@ -1261,14 +1138,6 @@ class TestNodeStart:
 class TestNodeStreamLogs:
     """Tests for log streaming."""
 
-    @pytest.fixture
-    def node(self, mocker, tmp_path):
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
-
     def test_stream_logs_processes_multiple_streams(self, node, mocker):
         mock_stream1 = MagicMock()
         mock_stream1.prefix = "PRE1"
@@ -1329,12 +1198,6 @@ class TestPrefixedStream:
 
 class TestConsensusCheckpointFailure:
     """Tests for consensus checkpoint failure handling."""
-
-    @pytest.fixture()
-    def node(self, tmp_path):
-        logs_file = tmp_path / "logs.txt"
-        env = MockEnvironment(logs_path=str(logs_file))
-        return Node(env=env, snapshot=NoOpSnapshotManager())
 
     def test_consensus_continues_when_checkpoint_fails(self, node, mocker):
         """Test consensus starts even when weak subjectivity checkpoint fails."""
