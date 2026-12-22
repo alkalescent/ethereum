@@ -56,6 +56,9 @@ VALIDATION_PREFIX = "(( _VALIDATION ))"
 RUNNER_FAILURE = "Could not create validator runner"
 # The cause it gives when another validator signed with the same keys, or may have.
 DOPPELGANGER_FAILURE = "doppelganger check"
+# What it logs when another validator signs with a key that was added while it ran. It then
+# leaves that key out, but only until its next start.
+RELOADED_DOPPELGANGER = "Doppelganger detected for reloaded key"
 
 
 class PrefixedStream:
@@ -450,9 +453,10 @@ class Node:
         """Halt the validator when its doppelganger check has failed.
 
         The check fails when another validator has signed with the same keys in the last
-        three epochs. A new check passes as soon as the other one has been quiet for as
-        long, and if that one then signs again, the two get the keys slashed. So the
-        validator stays off until a person has deleted halt_file and restarted the node.
+        three epochs. A key that is added later gets a check of its own. A new check passes
+        as soon as the other one has been quiet for as long, and if that one then signs
+        again, the two get the keys slashed. So the validator stays off until a person has
+        deleted halt_file and restarted the node.
 
         Args:
             logs: List of log lines to check.
@@ -464,8 +468,10 @@ class Node:
             if (
                 log
                 and log.startswith(VALIDATION_PREFIX)
-                and RUNNER_FAILURE in log
-                and DOPPELGANGER_FAILURE in log
+                and (
+                    (RUNNER_FAILURE in log and DOPPELGANGER_FAILURE in log)
+                    or RELOADED_DOPPELGANGER in log
+                )
             ):
                 self.validator_halted = True
                 self.unsaved_halt = log

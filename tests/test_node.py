@@ -254,6 +254,10 @@ class TestNodeValidatorRestart:
         'error="could not succeed with doppelganger check: Duplicate instances exists in the '
         'network for validator keys: [0x8000]"'
     )
+    RELOADED_DOPPELGANGER = (
+        '(( _VALIDATION )) level=error msg="Doppelganger detected for reloaded key; '
+        'key remains excluded from duties" pubkey=0x8000'
+    )
 
     @staticmethod
     def _running(node):
@@ -432,8 +436,9 @@ class TestNodeValidatorRestart:
         with pytest.raises(KeyboardInterrupt):
             node.run()
 
+    @pytest.mark.parametrize("log", [DOPPELGANGER, RELOADED_DOPPELGANGER])
     def test_run_stops_a_validator_that_finds_a_doppelganger_for_good(
-        self, node, mocker, clock, clients
+        self, node, mocker, clock, clients, log
     ):
         """Four epochs of quiet from the other validator don't start this one again."""
         self._running(node)
@@ -442,7 +447,7 @@ class TestNodeValidatorRestart:
         validator.send_signal.side_effect = lambda _: setattr(validator.poll, "return_value", 0)
 
         def batches():
-            yield [self.DOPPELGANGER]
+            yield [log]
             for _ in range(3):
                 clock.now += VALIDATOR_RESTART_WAIT
                 yield [None]
@@ -552,8 +557,13 @@ os.write(1, {line[cut:]})
         [
             FAILURE,
             DOPPELGANGER.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"),
+            RELOADED_DOPPELGANGER.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"),
             '(( _VALIDATION )) level=warning msg="Could not wait for checking doppelganger"',
             '(( _VALIDATION )) level=info msg="Running doppelganger check" keyCount=1',
+            '(( _VALIDATION )) level=info msg="Reloaded keys held out of duties pending '
+            'doppelganger check" keyCount=1',
+            '(( _VALIDATION )) level=warning msg="Doppelganger check for reloaded keys failed; '
+            'keys stay out of duties until it succeeds" error="no connection"',
             None,
         ],
     )
