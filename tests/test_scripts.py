@@ -67,3 +67,38 @@ def test_kill_succeeds_only_once_the_node_has_ended(tmp_path, answers, ended):
     assert (result.returncode == 0) is ended
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls[:2] == ["kill --signal=SIGINT ethereum", "wait ethereum"]
+
+
+# deploy.sh reads the stack's parameters once it has its snapshot. tmp_path has no such
+# file, so a deploy that gets there says that it misses one.
+MISSES_PARAMETERS = "dev-parameters.env: No such file"
+
+
+@pytest.mark.parametrize(
+    ("answers", "message"),
+    [
+        ("ssm) echo None ;;", "starting fresh"),
+        ("ssm) echo snap-1 ;; ec2) echo completed ;;", "Found valid snapshot: snap-1"),
+    ],
+)
+def test_deploy_restores_the_snapshot_if_there_is_one(tmp_path, answers, message):
+    result = run("deploy.sh", tmp_path, "aws", f"case $1 in {answers} esac")
+
+    assert message in result.stderr
+    assert MISSES_PARAMETERS in result.stderr
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        "ssm) exit 254 ;;",
+        "ssm) echo snap-1 ;; ec2) exit 254 ;;",  # it was deleted, or the read failed
+        "ssm) echo snap-1 ;; ec2) echo pending ;;",
+    ],
+)
+def test_deploy_stops_without_the_snapshot_that_it_needs(tmp_path, answers):
+    """A fresh volume has no slashing protection history."""
+    result = run("deploy.sh", tmp_path, "aws", f"case $1 in {answers} esac")
+
+    assert result.returncode != 0
+    assert MISSES_PARAMETERS not in result.stderr

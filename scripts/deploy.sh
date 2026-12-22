@@ -21,19 +21,24 @@ fi
 # --- Functions ---
 
 get_snapshot_id() {
-    # Fetch and validate SnapshotId from SSM parameter store.
-    # Returns snapshot ID if valid, empty string otherwise.
-    local ssm_param="${DEPLOY_ENV}_staking_snapshot"
-    local snapshot_id
+    # Print the ID of the snapshot that the SSM parameter names, or nothing before the
+    # first one. A fresh volume has no slashing protection history, so a failed read or
+    # an unfinished snapshot ends the deploy.
+    local snapshot_id state
 
-    if ! snapshot_id=$(aws ssm get-parameter --name "${ssm_param}" --query 'Parameter.Value' --output text 2>/dev/null); then
+    # Unlike get-parameter, this doesn't fail when the parameter doesn't exist
+    snapshot_id=$(aws ssm get-parameters --names "${DEPLOY_ENV}_staking_snapshot" \
+        --query 'Parameters[0].Value' --output text) || return 1
+    if [[ "${snapshot_id}" = "None" ]]; then
         echo "ℹ️  No snapshot parameter found, starting fresh" >&2
         return
     fi
 
-    if [[ -z "${snapshot_id}" ]] || ! aws ec2 describe-snapshots --snapshot-ids "${snapshot_id}" &>/dev/null; then
-        echo "⚠️  Snapshot ${snapshot_id} not found or invalid, starting fresh" >&2
-        return
+    state=$(aws ec2 describe-snapshots --snapshot-ids "${snapshot_id}" \
+        --query 'Snapshots[0].State' --output text) || return 1
+    if [[ "${state}" != "completed" ]]; then
+        echo "❌ Snapshot ${snapshot_id} is not completed: ${state}" >&2
+        return 1
     fi
 
     echo "📦 Found valid snapshot: ${snapshot_id}" >&2
