@@ -154,6 +154,16 @@ The node connects to multiple MEV relays for optimal block building:
 
 Relays are automatically tested on startup; unreliable ones are filtered out.
 
+## 🛑 Validator Halt
+
+Each time the validator starts, Prysm's doppelganger check looks for another validator that signed with the same keys in the last three epochs. When the check fails, the node stops the validator, keeps the other clients running, and writes a `HALTED` file beside the wallet folder (`~/.eth2validators/HALTED` with `make run`). The validator then stays off, through restarts as well, until you:
+
+1. Make sure that no other validator runs with the same keys.
+2. Delete the `HALTED` file. The container writes it as root.
+3. Restart the node with `make kill` and `make run`.
+
+The check skips keys that the validator's own database shows as active in the last epochs, so an ordinary restart passes it. `make run` keeps that database, which also protects the keys from signing twice, in `~/.eth2validators/db`. With an empty database the check finds the node's own attestations as well, so wait four epochs (26 minutes) after the last run before the first start with a new folder.
+
 ## 💾 Backup Strategy
 
 - Snapshots created every 30 days
