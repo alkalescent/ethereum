@@ -164,11 +164,14 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 
 ### First Start
 
-`make run` keeps the validator's database in `~/.eth2validators/db`. It protects the keys from signing twice, and the check skips keys that it shows as active in the last epochs, so an ordinary restart passes. The first start of v0.6.1 or later finds that folder empty, and the check then finds the node's own last attestations as well. For that start, and any other one with an empty folder:
+**Wait 26 minutes between the end of the old node and the start of the new version.** The first start of v0.6.1 or later finds the validator's database folder, `~/.eth2validators/db`, empty. The check then takes the last attestations of your own old node for another validator's, and the node halts the validator, unless four epochs have passed since. The same holds for any other start with that folder empty.
 
-1. Stop the old node with `make kill`.
-2. Wait four epochs (26 minutes).
-3. Start the new version with `make build` and `make run`.
+1. Build the new version while the old node still runs: `make build`.
+2. Stop the old node: `make kill`.
+3. **Wait 26 minutes** (four epochs).
+4. Start the new version: `make run`.
+
+An ordinary restart needs no wait. The database protects the keys from signing twice, and the check skips keys that it shows as active in the last epochs.
 
 ## 💾 Backup Strategy
 
