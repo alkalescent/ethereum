@@ -1,5 +1,6 @@
 """Tests for the Node orchestrator."""
 
+import errno
 import os
 import select
 import signal
@@ -69,6 +70,14 @@ class TestNodeInit:
 
     def test_creates_logs_file(self, mock_deps):
         node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
+        assert os.path.exists(node.logs_file)
+
+    def test_creates_the_logs_folder(self, tmp_path):
+        """A home folder without ~/ethereum is enough for a start."""
+        env = MockEnvironment(logs_path=str(tmp_path / "ethereum" / "logs.txt"))
+
+        node = Node(env=env, snapshot=NoOpSnapshotManager())
+
         assert os.path.exists(node.logs_file)
 
     def test_sets_correct_data_dirs(self, mock_deps, mocker):
@@ -160,6 +169,30 @@ class TestNodeLogging:
         with open(node.logs_file) as f:
             content = f.read()
         assert "PREFIX test message" in content
+
+    def test_print_line_goes_on_when_the_file_cannot_be_written(self, node, mocker, capsys):
+        """A full disk must not end the node, whose clients would be killed with it."""
+        full = OSError(errno.ENOSPC, "No space left on device")
+        mocker.patch("staker.node.open", side_effect=full, create=True)
+
+        assert node._print_line("PREFIX", b"test\n") == "PREFIX test"
+
+        out = capsys.readouterr().out
+        assert "PREFIX test\n" in out
+        assert "No space left on device" in " ".join(out.split())
+
+    def test_print_line_keeps_the_file_and_one_older_one(self, node, mocker):
+        """The file is on the disk that the chain needs, so it can't grow for good."""
+        mocker.patch("staker.node.MAX_LOG_BYTES", 20)
+
+        for i in range(5):
+            node._print_line("PREFIX", f"line {i}".encode())  # 14 bytes in the file
+
+        folder = os.path.dirname(node.logs_file)
+        assert sorted(os.listdir(folder)) == ["logs.txt", "logs.txt.1"]
+        with open(f"{node.logs_file}.1") as old, open(node.logs_file) as new:
+            assert old.read() == "PREFIX line 2\nPREFIX line 3\n"
+            assert new.read() == "PREFIX line 4\n"
 
     def test_print_line_returns_formatted_log(self, node):
         result = node._print_line("PREFIX", b"test\n")

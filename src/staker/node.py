@@ -28,6 +28,7 @@ from staker.config import (
     EPOCH,
     ETH_ADDR,
     KILL_TIME,
+    MAX_LOG_BYTES,
     SNAPSHOT_DAYS,
     VALIDATOR_RESTART_WAIT,
     VPN,
@@ -141,6 +142,7 @@ class Node:
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
+        os.makedirs(os.path.dirname(self.logs_file), exist_ok=True)
         with open(self.logs_file, "w") as _:
             pass
 
@@ -426,10 +428,27 @@ class Node:
         if decoded:
             log = f"{prefix} {decoded}"
             print(colorize_log(log) if self.env.use_colored_logs() else Text(log))
-            with open(self.logs_file, "a") as file:
-                file.write(f"{log}\n")
+            self._write_log(log)
             return log
         return None
+
+    def _write_log(self, log: str) -> None:
+        """Add a line to the log file, and set the file aside once it is full.
+
+        A failed write, on a full disk for example, only leaves a message: an error here
+        would end the node, and with it every client at once.
+
+        Args:
+            log: The formatted log line.
+        """
+        try:
+            with open(self.logs_file, "ab") as file:
+                file.write(f"{log}\n".encode())
+                full = file.tell() >= MAX_LOG_BYTES
+            if full:
+                os.replace(self.logs_file, f"{self.logs_file}.1")
+        except OSError as e:
+            print(Text(f"Could not write to the log file: {e}", style="bright_red"))
 
     def _stream_logs(self, rstreams: list[ProcessStream]) -> list[str | None]:
         """Read and print available log lines from streams.
