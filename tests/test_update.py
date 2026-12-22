@@ -11,6 +11,7 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "update.py"
 # The image's test stage has no scripts folder
 pytestmark = pytest.mark.skipif(not SCRIPT.exists(), reason="no scripts folder")
 
+CHECKSUMS = "/mev-boost/releases/download/v1.2/checksums.txt"
 HASHES = [
     f"{i:064}  mev-boost_1.2_{platform}.tar.gz\n"
     for i, platform in enumerate(["darwin_arm64", "linux_amd64", "linux_arm64"])
@@ -19,7 +20,7 @@ HASHES = [
 
 @pytest.fixture
 def update(mocker, tmp_path):
-    """The script as a module that finds version 1.2, writes to tmp_path, and never commits."""
+    """The script as a module that writes to tmp_path and never commits."""
     spec = importlib.util.spec_from_file_location("update", SCRIPT)
     assert spec is not None
     assert spec.loader is not None
@@ -28,26 +29,52 @@ def update(mocker, tmp_path):
     mocker.patch.object(module, "VERSIONS_FILE", tmp_path / "versions")
     mocker.patch.object(module, "CHECKSUMS_FILE", tmp_path / "checksums")
     mocker.patch.object(module, "get_current_branch", return_value="master")
-    mocker.patch.object(module, "get_latest_release", return_value={"tag_name": "v1.2"})
-    mocker.patch.object(module, "parse_geth_version", return_value=("1.2", "abcd1234"))
     return module
 
 
-def test_writes_the_hashes_of_the_new_mev_boost_archives(update, mocker):
-    response = SimpleNamespace(text="".join(HASHES), raise_for_status=lambda: None)
-    get = mocker.patch.object(update.requests, "get", return_value=response)
+@pytest.fixture
+def github(mocker, update):
+    """GitHub's answers, by how their address ends."""
+    answers = {
+        "/releases/latest": {"tag_name": "v1.2"},
+        "/go-ethereum/commits/v1.2": {"sha": "abcd1234ef"},
+        CHECKSUMS: "".join(HASHES),
+    }
 
+    def get(url, **_):
+        [answer] = [answer for end, answer in answers.items() if url.endswith(end)]
+        if isinstance(answer, Exception):
+            raise answer
+        return SimpleNamespace(text=answer, json=lambda: answer, raise_for_status=lambda: None)
+
+    mocker.patch.object(update.requests, "get", side_effect=get)
+    return answers
+
+
+def test_writes_the_latest_versions_and_hashes(update, github):
     assert update.main() == 0
-    assert get.call_args.args[0].endswith("/mev-boost/releases/download/v1.2/checksums.txt")
+    assert update.VERSIONS_FILE.read_text().splitlines()[1:] == [
+        "GETH_VERSION=1.2",
+        "GETH_COMMIT=abcd1234",
+        "PRYSM_VERSION=1.2",
+        "MEVBOOST_VERSION=1.2",
+    ]
     assert update.CHECKSUMS_FILE.read_text() == "".join(HASHES[1:])
-    assert "MEVBOOST_VERSION=1.2\n" in update.VERSIONS_FILE.read_text()
 
 
-def test_writes_nothing_without_the_hashes(update, mocker):
-    response = SimpleNamespace(text=HASHES[0], raise_for_status=lambda: None)
-    mocker.patch.object(update.requests, "get", return_value=response)
+@pytest.mark.parametrize(
+    ("address", "answer", "error"),
+    [
+        ("/releases/latest", {"tag_name": "v1.2-rc.0"}, "latest release is v1.2-rc.0"),
+        ("/go-ethereum/commits/v1.2", ConnectionError("no route"), "no route"),
+        (CHECKSUMS, HASHES[0], "No hashes"),
+    ],
+)
+def test_shows_an_error_and_writes_nothing(update, github, address, answer, error):
+    github[address] = answer
 
-    with pytest.raises(ValueError, match="No hashes"):
+    with pytest.raises((ValueError, ConnectionError), match=error):
         update.main()
 
     assert not update.VERSIONS_FILE.exists()
+    assert not update.CHECKSUMS_FILE.exists()
