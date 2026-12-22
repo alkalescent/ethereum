@@ -74,13 +74,15 @@ RUN GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-$(printf '%.8s' "${GETH_
     curl -fLo "${GETH_ARCHIVE}.tar.gz.sig" "${GETH_URL}.asc" && \
     verify "${GETH_SIGNER}" "${GETH_ARCHIVE}.tar.gz" && \
     tar -xvzf "${GETH_ARCHIVE}.tar.gz" && \
-    mv "${GETH_ARCHIVE}/geth" . && \
+    mv "${GETH_ARCHIVE}/geth" "${GETH_ARCHIVE}/COPYING" . && \
     rm -rf "${GETH_ARCHIVE}"* && \
     chmod +x geth
 ENV PATH="${PATH}:${EXEC_DIR}"
 
 # Download prysm (consensus)
 # PRYSM_SIGNER is the key in Prysm's own https://github.com/OffchainLabs/prysm/blob/develop/prysm.sh
+# The node finds a validator that failed its doppelganger check by two messages in its log, so
+# a version that words them in another way must not build
 ARG PRYSM_VERSION
 ARG PRYSM_SIGNER="0AE0051D647BA3C1A917AF4072E33E4DF1A5036E"
 RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_VERSION}" && \
@@ -99,6 +101,9 @@ RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_
     curl -fLo prysmctl "${PRYSMCTL_URL}" && \
     curl -fLo prysmctl.sig "${PRYSMCTL_URL}.sig" && \
     verify "${PRYSM_SIGNER}" beacon-chain validator prysmctl && \
+    for MESSAGE in "Could not create validator runner" "could not succeed with doppelganger check"; do \
+        grep -qF "${MESSAGE}" validator || { echo "The validator no longer says: ${MESSAGE}"; exit 1; }; \
+    done && \
     rm ./*.sig && \
     chmod +x beacon-chain validator prysmctl
 ENV PATH="${PATH}:${PRYSM_DIR}"
@@ -112,7 +117,7 @@ RUN cd "${MEV_DIR}" && \
     curl -fLO "https://github.com/flashbots/mev-boost/releases/download/v${MEVBOOST_VERSION}/${MEV_ARCHIVE}.tar.gz" && \
     sha256sum --check --strict --ignore-missing mev-boost.sha256 && \
     tar -xvzf "${MEV_ARCHIVE}.tar.gz" && \
-    rm -f "${MEV_ARCHIVE}.tar.gz" LICENSE README.md && \
+    rm -f "${MEV_ARCHIVE}.tar.gz" README.md && \
     chmod +x mev-boost
 ENV PATH="${PATH}:${MEV_DIR}"
 

@@ -1,4 +1,4 @@
-"""Tests for what the Deploy workflow may do, and when."""
+"""Tests for what the workflows may do, and when."""
 
 import re
 from pathlib import Path
@@ -6,19 +6,29 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-DEPLOY = ROOT / ".github" / "workflows" / "deploy.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+DEPLOY = WORKFLOWS / "deploy.yml"
 BY_HAND = "if: github.event_name == 'workflow_dispatch'"
 
 # The image's test stage has no workflows folder
 pytestmark = pytest.mark.skipif(not DEPLOY.exists(), reason="no workflows folder")
 
 
+def jobs(workflow: Path) -> dict[str, str]:
+    """Return the text of each of a workflow's jobs."""
+    _, text = workflow.read_text().split("\njobs:\n")
+    return {
+        name: job
+        for job in re.split(r"\n(?=  \w+:\n)", text)
+        for name in re.findall(r"^  (\w+):\n", job)
+    }
+
+
 def deploy_steps() -> list[tuple[str, str]]:
     """Return each step with the head of its job, which holds the job's own condition."""
-    _, jobs = DEPLOY.read_text().split("\njobs:\n")
     return [
         (head, step)
-        for job in re.split(r"\n(?=  \w+:\n)", jobs)
+        for job in jobs(DEPLOY).values()
         for head, *steps in [job.split("\n      - ")]
         for step in steps
     ]
@@ -50,3 +60,18 @@ def test_a_deploy_runs_no_node():
     assert re.findall(r"DesiredCapacity=(\S*)", DEPLOY.read_text()) == ["0"]
     # The script passes the file's parameters on, so it must not add a count of its own
     assert "DesiredCapacity" not in (ROOT / "scripts" / "deploy.sh").read_text()
+
+
+@pytest.mark.parametrize("workflow", sorted(path.name for path in WORKFLOWS.glob("*.yml")))
+def test_a_job_that_hangs_ends(workflow):
+    # GitHub's own limit is six hours. A job that calls another workflow has none of its own
+    runs = {name: job for name, job in jobs(WORKFLOWS / workflow).items() if "runs-on:" in job}
+
+    assert runs
+    assert [name for name, job in runs.items() if "\n    timeout-minutes: " not in job] == []
+
+
+def test_a_github_release_waits_for_the_pypi_upload():
+    release = jobs(WORKFLOWS / "release.yml")["release"]
+
+    assert "    needs: [version, publish]\n" in release

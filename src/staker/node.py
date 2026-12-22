@@ -6,17 +6,17 @@ consensus, validation, and MEV-boost processes for an Ethereum staking node.
 
 from __future__ import annotations
 
-import logging
 import os
 import select
 import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from glob import glob
 from random import choice
-from time import sleep, time
-from typing import IO, Protocol, TypedDict, runtime_checkable
+from time import monotonic, sleep
+from typing import IO, TypedDict
 
 from rich.console import Console
 from rich.text import Text
@@ -58,31 +58,39 @@ RUNNER_FAILURE = "Could not create validator runner"
 DOPPELGANGER_FAILURE = "doppelganger check"
 
 
-@runtime_checkable
-class ProcessStream(Protocol):
-    """Protocol for process stdout streams with a prefix attribute."""
-
-    prefix: str
-
-    def readline(self) -> bytes: ...
-
-    def fileno(self) -> int: ...
-
-
 class PrefixedStream:
-    """Wraps a stream to add a prefix, conforming to ProcessStream."""
+    """The output of a process, read as whole lines.
+
+    Attributes:
+        prefix: What the process's lines begin with in the log.
+        closed: Whether the output has ended.
+    """
 
     def __init__(self, stream: IO[bytes], prefix: str) -> None:
         self._stream = stream
+        self._rest = b""
         self.prefix = prefix
-
-    def readline(self) -> bytes:
-        """Read a line from the wrapped stream."""
-        return self._stream.readline()
+        self.closed = False
 
     def fileno(self) -> int:
         """Return the file descriptor, required by select.select()."""
         return self._stream.fileno()
+
+    def read_lines(self) -> Iterator[bytes]:
+        """Read once, and yield the lines that are complete.
+
+        The start of a line stays here until its end arrives, or the end of the output. So
+        do lines that the caller never took, because a signal's handler interrupted it.
+        """
+        output = os.read(self.fileno(), 2**16)
+        self._rest += output
+        while b"\n" in self._rest:
+            line, _, self._rest = self._rest.partition(b"\n")
+            yield line
+        if not output:
+            self.closed = True
+            line, self._rest = self._rest, b""
+            yield line
 
 
 class ProcessMeta(TypedDict):
@@ -138,14 +146,15 @@ class Node:
         self.kill_in_progress = False
         self.terminating = False
         self.processes: list[ProcessMeta] = []
-        self.streams: list[ProcessStream] = []
+        self.streams: list[PrefixedStream] = []
         self.relays: list[str] = []
         self.runner_failed_at: float | None = None
         # The validator stays off while this file exists. It is beside the wallet, so
         # nothing can mount the keys without it.
         self.halt_file = f"{os.path.dirname(self.prysm_wallet_dir)}/HALTED"
         self.validator_halted = False
-        self.halt_shown_at = 0.0
+        self.unsaved_halt: str | None = None
+        self.halt_shown_at = float("-inf")
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
@@ -166,11 +175,8 @@ class Node:
         # The VPN's password and, in AWS, the address of the task role's keys
         secrets = ("VPN_", "AWS_")
         env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
-        # select() sees the pipe, and a buffer would take a whole burst of lines out of it
-        # for one readline(), so the rest would wait there until the process writes again.
         process = subprocess.Popen(
             cmd,
-            bufsize=0,
             env=env,
             shell=False,
             stdout=subprocess.PIPE,
@@ -346,10 +352,10 @@ class Node:
         while True:
             vpn_process, creds_path = self._vpn()
             self._add_process(vpn_process, "xxx OPENVPN__ xxx")
-            deadline = time() + VPN_TIMEOUT
+            deadline = monotonic() + VPN_TIMEOUT
 
             try:
-                while time() < deadline:
+                while monotonic() < deadline:
                     print("Waiting for VPN...")
                     sleep(VPN_TIMEOUT / 3)
                     # None is a tunnel that passes nothing on
@@ -361,10 +367,12 @@ class Node:
 
             print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
             vpn_process.kill()
+            # This also prints what it wrote, which can say why
+            self._wait_for_exit(self.processes, self.streams)
             self.processes.pop()
             self.streams.pop()
 
-    def _start(self) -> tuple[list[ProcessMeta], list[ProcessStream]]:
+    def _start(self) -> tuple[list[ProcessMeta], list[PrefixedStream]]:
         """Start all node processes.
 
         Optionally connects to VPN first, then starts execution, consensus,
@@ -381,8 +389,7 @@ class Node:
             self._wait_for_vpn()
         self._add_process(self._execution(), "<<< EXECUTION >>>")
         self._add_process(self._consensus(), "[[[ CONSENSUS ]]]")
-        if self.validator_halted or os.path.exists(self.halt_file):
-            self.validator_halted = True
+        if self._is_halted():
             self._show_halt()
         else:
             self._add_process(self._validation(), VALIDATION_PREFIX)
@@ -398,9 +405,11 @@ class Node:
             hard: If False and kill_in_progress, skip signaling.
         """
         if hard or not self.kill_in_progress:
-            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
+            # Before the message, which waits if nobody reads the node's output. No client
+            # leaves processes of its own behind, so there is no group to signal.
             for meta in self.processes:
                 meta["process"].send_signal(sig)
+            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
 
     def _interrupt(self, **kwargs) -> None:
         """Send SIGINT to all processes."""
@@ -450,7 +459,19 @@ class Node:
         except OSError as e:
             print(Text(f"Could not write to the log file: {e}", style="bright_red"))
 
-    def _stream_logs(self, rstreams: list[ProcessStream]) -> list[str | None]:
+    def _ready_streams(self, streams: list[PrefixedStream], timeout: int) -> list[PrefixedStream]:
+        """Wait until a process writes something, or closes its output.
+
+        Args:
+            streams: List of streams. Closed ones are left out, since they are always ready.
+            timeout: Seconds to wait at most.
+
+        Returns:
+            List of streams to read from.
+        """
+        return select.select([s for s in streams if not s.closed], [], [], timeout)[0]
+
+    def _stream_logs(self, rstreams: list[PrefixedStream]) -> list[str | None]:
         """Read and print available log lines from streams.
 
         Args:
@@ -459,37 +480,22 @@ class Node:
         Returns:
             List of formatted log lines.
         """
-        return [self._print_line(stream.prefix, stream.readline()) for stream in rstreams]
+        return [
+            self._print_line(stream.prefix, line)
+            for stream in rstreams
+            for line in stream.read_lines()
+        ]
 
-    def _squeeze_logs(self, processes: list[ProcessMeta]) -> None:
-        """Drain remaining output from all processes.
-
-        The run loop never sees these lines, so a failed doppelganger check is looked
-        for here as well.
-
-        Args:
-            processes: List of process metadata dicts.
-        """
-        for meta in processes:
-            stream = meta["process"].stdout
-            assert stream is not None
-            for line in iter(stream.readline, b""):
-                self._halt_on_doppelganger([self._print_line(meta["prefix"], line)])
-
-    def _interrupt_on_error(self, logs: list[str | None]) -> bool:
-        """Check for known error conditions and interrupt if found.
+    def _backfilling_failed(self, logs: list[str | None]) -> bool:
+        """Check whether the beacon chain has reported that its backfilling failed.
 
         Args:
             logs: List of log lines to check.
 
         Returns:
-            True if an error was detected and interrupt sent.
+            True if a line reports it.
         """
-        for log in logs:
-            if log and "Beacon backfilling failed" in log:
-                self._interrupt(hard=False)
-                return True
-        return False
+        return any(log and "Beacon backfilling failed" in log for log in logs)
 
     def _halt_on_doppelganger(self, logs: list[str | None]) -> bool:
         """Halt the validator when its doppelganger check has failed.
@@ -513,19 +519,31 @@ class Node:
                 and DOPPELGANGER_FAILURE in log
             ):
                 self.validator_halted = True
-                try:
-                    with open(self.halt_file, "w") as file:
-                        file.write(f"{log}\n")
-                except OSError as e:
-                    # The halt then lasts only as long as this process
-                    logging.exception(e)
+                self.unsaved_halt = log
                 self._show_halt()
                 return True
         return False
 
+    def _is_halted(self) -> bool:
+        """Say if the validator must stay off. A halt_file made by hand counts too."""
+        self.validator_halted = self.validator_halted or os.path.exists(self.halt_file)
+        return self.validator_halted
+
     def _show_halt(self) -> None:
-        """Say that the validator is halted, and how to end the halt."""
-        self.halt_shown_at = time()
+        """Say that the validator is halted, and how to end the halt.
+
+        The run loop does this every epoch. So a halt that could not be saved, as on a
+        full disk, is saved as soon as that works.
+        """
+        self.halt_shown_at = monotonic()
+        if self.unsaved_halt:
+            try:
+                with open(self.halt_file, "w") as file:
+                    file.write(f"{self.unsaved_halt}\n")
+                self.unsaved_halt = None
+            except OSError as e:
+                failure = f"Could not write {self.halt_file}, so a restart would end the halt: {e}"
+                print(Text(failure, style="bright_red"))
         print(
             "[bright_red]VALIDATOR HALTED: its doppelganger check failed, so another "
             "validator may be running with the same keys. Make sure that none is, delete "
@@ -550,10 +568,11 @@ class Node:
         if self.runner_failed_at is None:
             for log in logs:
                 if log and log.startswith(VALIDATION_PREFIX) and RUNNER_FAILURE in log:
-                    self.runner_failed_at = time()
+                    self.runner_failed_at = monotonic()
                     print(f"Validator runner failed, restarting it in {VALIDATOR_RESTART_WAIT}s...")
                     break
-        if self.runner_failed_at is None or time() - self.runner_failed_at < VALIDATOR_RESTART_WAIT:
+        failed_at = self.runner_failed_at
+        if failed_at is None or monotonic() - failed_at < VALIDATOR_RESTART_WAIT:
             return False
         self._restart_validator()
         return True
@@ -571,20 +590,19 @@ class Node:
         )
         old = self.processes[index]
         process = old["process"]
-        print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
+        print(f"{'Stopping' if self._is_halted() else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
             process.send_signal(sig)
             if self._wait_for_exit([old], [self.streams[index]]):
                 break
         else:
-            # A stuck disk can keep a killed process alive. Draining its output would wait
-            # for its end, and a new validator beside it could sign the same duties.
-            print("The validator is still running after SIGKILL, trying again later...")
-            self.runner_failed_at = time()
+            # A stuck disk can keep a killed process alive, and a new validator beside it
+            # could sign the same duties. The node restarts as soon as it has ended.
+            print("The validator is still running after SIGKILL, so no new one starts...")
+            self.runner_failed_at = monotonic()
             return
-        self._squeeze_logs([old])
         self.runner_failed_at = None
-        if self.validator_halted:
+        if self._is_halted():
             del self.processes[index], self.streams[index]
             return
 
@@ -593,17 +611,6 @@ class Node:
         assert stdout is not None
         self.processes[index] = {"process": new, "prefix": VALIDATION_PREFIX}
         self.streams[index] = PrefixedStream(stdout, VALIDATION_PREFIX)
-
-    def _poll_processes(self, processes: list[ProcessMeta]):
-        """Generate poll results for all processes.
-
-        Args:
-            processes: List of process metadata dicts.
-
-        Yields:
-            True for each dead process, False for running.
-        """
-        return (meta["process"].poll() is not None for meta in processes)
 
     def _all_processes_are_dead(self, processes: list[ProcessMeta]) -> bool:
         """Check if all processes have terminated.
@@ -614,10 +621,10 @@ class Node:
         Returns:
             True if all processes are dead.
         """
-        return all(self._poll_processes(processes))
+        return all(meta["process"].poll() is not None for meta in processes)
 
     def _any_process_is_dead(self, processes: list[ProcessMeta]) -> bool:
-        """Check if any process has terminated.
+        """Check if any process has terminated, and say which one, and how.
 
         Args:
             processes: List of process metadata dicts.
@@ -625,12 +632,19 @@ class Node:
         Returns:
             True if any process is dead.
         """
-        return any(self._poll_processes(processes))
+        dead = [meta for meta in processes if meta["process"].poll() is not None]
+        for meta in dead:
+            # The code is negative if a signal ended the process, as -9 for a lack of memory
+            message = f"{meta['prefix']} ended with code {meta['process'].returncode}"
+            print(Text(message, style="bright_red"))
+        return bool(dead)
 
-    def _wait_for_exit(self, processes: list[ProcessMeta], streams: list[ProcessStream]) -> bool:
-        """Wait up to KILL_TIME for processes to end, and print what they write.
+    def _wait_for_exit(self, processes: list[ProcessMeta], streams: list[PrefixedStream]) -> bool:
+        """Wait up to KILL_TIME for processes to end, and print all that they write.
 
-        A process whose pipe is full waits for a reader, so without one it can't end.
+        A process whose pipe is full waits for a reader, so without one it can't end. The
+        run loop never sees these lines, so a failed doppelganger check is looked for here
+        as well.
 
         Args:
             processes: List of process metadata dicts.
@@ -639,36 +653,33 @@ class Node:
         Returns:
             True if all processes are dead.
         """
-        streams = list(streams)
-        start = time()
-        while not self._all_processes_are_dead(processes) and time() - start < KILL_TIME:
-            for stream in select.select(streams, [], [], 1)[0]:
-                # All that the pipe holds. readline() would wait for the end of a line.
-                output = os.read(stream.fileno(), 2**16)
-                if not output:
-                    streams.remove(stream)
-                for line in output.splitlines():
-                    self._halt_on_doppelganger([self._print_line(stream.prefix, line)])
+        deadline = monotonic() + KILL_TIME
+        while monotonic() < deadline:
+            dead = self._all_processes_are_dead(processes)
+            ready = self._ready_streams(streams, timeout=0 if dead else 1)
+            self._halt_on_doppelganger(self._stream_logs(ready))
+            # An empty pipe is enough: a child of a dead process can keep it from closing
+            if dead and not ready:
+                return True
         return self._all_processes_are_dead(processes)
 
-    def _handle_gracefully(self, processes: list[ProcessMeta], *, hard: bool) -> None:
-        """Gracefully stop all processes with escalating signals.
+    def _handle_gracefully(self, *, hard: bool) -> bool:
+        """Stop all processes with SIGINT, then SIGTERM, then SIGKILL.
 
-        Sends SIGINT, waits for KILL_TIME, escalates to SIGTERM,
-        waits again, then SIGKILL if needed.
+        Each signal gets KILL_TIME to work before the next one. All processes get it at
+        once: in turn, they could take longer than ECS_CONTAINER_STOP_TIMEOUT allows.
 
         Args:
-            processes: List of process metadata dicts.
             hard: Whether this is a hard stop (ignores kill_in_progress).
+
+        Returns:
+            True if all processes are dead.
         """
-        # Send SIGINT first for graceful shutdown
-        self._interrupt(hard=hard)
-        if not self._wait_for_exit(processes, self.streams):
-            self._terminate(hard=hard)
-        if not self._wait_for_exit(processes, self.streams):
-            self._kill(hard=hard)
-        # Log rest of output
-        self._squeeze_logs(self.processes)
+        for send in (self._interrupt, self._terminate, self._kill):
+            send(hard=hard)
+            if self._wait_for_exit(self.processes, self.streams):
+                return True
+        return False
 
     def run(self) -> None:
         """Run the staking node main loop.
@@ -689,47 +700,40 @@ class Node:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
             processes, streams = self._start()
-            started_at = time()
-            sent_interrupt = False
-            error_interrupt = False
+            started_at = monotonic()
 
             while True:
-                rstreams, _, _ = select.select(streams, [], [])
-                backup_is_recent = not self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS)
-                if not backup_is_recent and not sent_interrupt:
+                # The checks below also run while no client writes anything
+                logs = self._stream_logs(self._ready_streams(streams, timeout=1))
+                check_failed = self._halt_on_doppelganger(logs)
+                if self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS):
                     print("Pausing node to initiate snapshot.")
-                    self._interrupt(hard=False)
-                    sent_interrupt = True
-
-                logs = self._stream_logs(rstreams)
-                error_interrupt = self._interrupt_on_error(logs) or error_interrupt
-                if self._halt_on_doppelganger(logs):
+                    break
+                if self._backfilling_failed(logs):
+                    break
+                if check_failed:
                     self._restart_validator()
                 elif self.validator_halted:
-                    if time() - self.halt_shown_at >= EPOCH:
+                    if monotonic() - self.halt_shown_at >= EPOCH:
                         self._show_halt()
-                elif not (sent_interrupt or error_interrupt):
+                else:
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(processes):
                     break
 
-            uptime = time() - started_at
-            self._handle_gracefully(self.processes, hard=False)
+            uptime = monotonic() - started_at
+            while not self._handle_gracefully(hard=False):
+                # The old validator and a new one could sign the same duties
+                print("A client is still running after SIGKILL, so no new one starts...")
             if uptime < RESTART_WAIT:
-                print(f"A client ended soon after the start, restarting in {RESTART_WAIT}s...")
+                print(f"The start was not long ago, restarting in {RESTART_WAIT}s...")
                 sleep(RESTART_WAIT)
 
     def stop(self) -> None:
-        """Stop the node gracefully and exit.
-
-        Handles graceful shutdown, creates final snapshot if draining,
-        then exits the process. A second signal changes nothing.
-        """
-        if self.kill_in_progress:
-            return
+        """Stop the node gracefully, and create a final snapshot if it is draining."""
         self.kill_in_progress = True
-        self._handle_gracefully(self.processes, hard=True)
-        print("Node stopped")
+        stopped = self._handle_gracefully(hard=True)
+        print("Node stopped" if stopped else "A client is still running after SIGKILL")
         if (
             self.env.should_manage_snapshots()
             and self.snapshot.instance_is_draining()
@@ -737,7 +741,6 @@ class Node:
         ):
             self.snapshot.force_create()
             self.snapshot.update()
-        exit(0)
 
 
 def main() -> None:
@@ -747,11 +750,17 @@ def main() -> None:
     node = Node(env=env, snapshot=snapshot)
 
     def handle_signal(*_) -> None:
-        node.stop()
+        # The stop can't run in here: it prints, and Python lets no handler print while it
+        # interrupts a print. Once the stop has begun, another signal changes nothing.
+        if not node.kill_in_progress:
+            sys.exit()
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
-    node.run()
+    try:
+        node.run()
+    finally:
+        node.stop()
 
 
 if __name__ == "__main__":

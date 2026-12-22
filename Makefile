@@ -1,9 +1,9 @@
 .PHONY: install lint type format test build run kill deploy clean
 
-# Install dependencies (frozen lockfile)
+# Install dependencies (fails if the lockfile does not match pyproject.toml)
 # Default: all groups (dev + build). DEPLOY=1: runtime only
 ci:
-	uv sync --frozen $(if $(DEPLOY),--no-dev,--group build) --no-install-project
+	uv sync --locked $(if $(DEPLOY),--no-dev,--group build) --no-install-project
 
 # Install dependencies (update lockfile)
 # Default: all groups (dev + build). DEPLOY=1: runtime only

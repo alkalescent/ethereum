@@ -7,6 +7,7 @@ source config.env
 source versions.env
 
 docker build \
+    --pull \
     -t ethereum \
     --network=host \
     --build-arg DEPLOY_ENV=prod \

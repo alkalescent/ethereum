@@ -5,7 +5,7 @@ response times and filtering out unreliable ones.
 """
 
 from statistics import mean, stdev
-from time import sleep, time
+from time import monotonic, sleep
 
 import requests
 
@@ -74,12 +74,12 @@ class Booster:
             Response time in seconds if successful, None if the request failed.
         """
         try:
-            start = time()
+            start = monotonic()
             response = requests.get(
                 f"{domain}/relay/v1/data/bidtraces/proposer_payload_delivered",
                 timeout=10,
             )
-            end = time()
+            end = monotonic()
             if response.ok:
                 return end - start
         except requests.exceptions.RequestException:

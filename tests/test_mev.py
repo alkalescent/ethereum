@@ -81,6 +81,16 @@ class TestBooster:
 
         assert booster.get_relays() == ["https://relay1", "https://relay2"]
 
+    def test_get_relays_drops_one_that_is_much_slower(self, mocker):
+        """Among fewer than six, no value can be two standard deviations from the mean."""
+        relays = [f"https://relay{i}" for i in range(6)]
+        booster = Booster()
+        mocker.patch.object(booster, "ping", side_effect=lambda r: 3.0 if r == relays[2] else 0.1)
+        mocker.patch("staker.mev.RELAYS", relays)
+        mocker.patch("staker.mev.sleep")
+
+        assert booster.get_relays() == [*relays[:2], *relays[3:]]
+
     def test_ping_returns_response_time_on_success(self, mocker):
         """Verify ping returns elapsed time on successful request."""
         booster = Booster()
@@ -88,7 +98,7 @@ class TestBooster:
         mock_response = MagicMock()
         mock_response.ok = True
         mocker.patch("staker.mev.requests.get", return_value=mock_response)
-        mocker.patch("staker.mev.time", side_effect=[1.0, 1.15])  # 150ms elapsed
+        mocker.patch("staker.mev.monotonic", side_effect=[1.0, 1.15])  # 150ms elapsed
 
         result = booster.ping("https://test.relay")
 
@@ -101,7 +111,7 @@ class TestBooster:
         mock_response = MagicMock()
         mock_response.ok = False
         mocker.patch("staker.mev.requests.get", return_value=mock_response)
-        mocker.patch("staker.mev.time", side_effect=[1.0, 1.1])
+        mocker.patch("staker.mev.monotonic", side_effect=[1.0, 1.1])
 
         result = booster.ping("https://test.relay")
 

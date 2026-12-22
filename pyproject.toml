@@ -85,4 +85,5 @@ show_missing = true
 
 [tool.ty]
 [tool.ty.environment]
-python-version = "3.13"
+# The oldest Python that requires-python allows
+python-version = "3.11"

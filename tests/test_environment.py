@@ -1,5 +1,7 @@
 """Tests for Environment classes."""
 
+import pytest
+
 from staker.environment import AWSEnvironment, LocalEnvironment
 
 
@@ -34,9 +36,13 @@ class TestAWSEnvironment:
 class TestLocalEnvironment:
     """Tests for LocalEnvironment."""
 
-    def test_logs_path(self):
+    @pytest.mark.parametrize(("docker", "folder"), [(True, "/mnt/ebs"), (False, "/home/user")])
+    def test_logs_path(self, mocker, monkeypatch, docker, folder):
+        """The container has the home folder mounted, so both name the same file."""
+        mocker.patch("staker.environment.DOCKER", docker)
+        monkeypatch.setenv("HOME", "/home/user")
         env = LocalEnvironment()
-        assert env.get_logs_path() == "/mnt/ebs/ethereum/logs.txt"
+        assert env.get_logs_path() == f"{folder}/ethereum/logs.txt"
 
     def test_data_prefix_is_home(self):
         env = LocalEnvironment()

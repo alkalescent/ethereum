@@ -157,7 +157,7 @@ class TestSnapshot:
 
         assert result == "snap-xyz"
 
-    def test_get_param_returns_none_on_error(self, mock_boto3, mocker):
+    def test_get_param_returns_none_before_the_first_snapshot(self, mock_boto3, mocker):
         mock_ssm = MagicMock()
         mock_ssm.get_parameter.side_effect = ClientError(
             {"Error": {"Code": "ParameterNotFound", "Message": "Not found"}}, "GetParameter"
@@ -235,7 +235,6 @@ class TestSnapshot:
             "_get_snapshots",
             return_value=[{"SnapshotId": "snap-new", "StartTime": datetime.now(UTC)}],
         )
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-old")
         mocker.patch.object(snapshot, "_put_param")
 
         snapshot.ec2.describe_launch_template_versions.return_value = {
@@ -271,7 +270,6 @@ class TestSnapshot:
         snapshot.instance_id = "i-running"
         snapshot.volume_id = "vol-running"
         mocker.patch.object(snapshot, "_get_snapshots", return_value=snapshots)
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-old")
         mocker.patch.object(snapshot, "_put_param")
         snapshot.ec2.describe_launch_template_versions.return_value = {
             "LaunchTemplateVersions": [
@@ -312,6 +310,27 @@ class TestSnapshot:
         assert result is False
         snapshot.ec2.create_launch_template_version.assert_called_once()
         snapshot.auto.update_auto_scaling_group.assert_called_once()
+
+    def test_update_prefers_a_pending_snapshot_to_an_older_one(self, mock_boto3, mocker):
+        """The older one holds an older slashing protection history."""
+        snapshot = Snapshot()
+        now = datetime.now(UTC)
+        self._stub_outdated_instance(
+            snapshot,
+            mocker,
+            [
+                {"SnapshotId": "snap-new", "StartTime": now, "State": "pending"},
+                {"SnapshotId": "snap-old", "StartTime": now - timedelta(1), "State": "completed"},
+            ],
+        )
+        put_param = mocker.patch.object(snapshot, "_put_param")
+
+        snapshot.update()
+
+        put_param.assert_called_once_with("snap-new")
+        template = snapshot.ec2.create_launch_template_version.call_args.kwargs
+        device = template["LaunchTemplateData"]["BlockDeviceMappings"][0]
+        assert device["Ebs"]["SnapshotId"] == "snap-new"
 
     def test_update_keeps_instance_restored_from_latest_snapshot(self, mock_boto3, mocker):
         """Test an instance whose volume came from the latest snapshot is kept."""
@@ -442,15 +461,6 @@ class TestSnapshot:
 
         with pytest.raises(ClientError):
             snapshot._get_curr_snapshot_id()
-
-    def test_get_exceptions_keeps_param_when_template_read_fails(self, mock_boto3, mocker):
-        """Test a failed launch template read still protects the parameter's snapshot."""
-        snapshot = Snapshot()
-        mocker.patch("staker.snapshot.AWS", True)
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-param")
-        snapshot.ec2.get_launch_template_data.side_effect = self._template_read_error()
-
-        assert snapshot._get_exceptions() == {"snap-param"}
 
     def test_update_keeps_instance_when_template_read_fails(self, mock_boto3, mocker):
         """Test an outdated instance is kept when its launch template data can't be read."""

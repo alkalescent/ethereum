@@ -206,23 +206,18 @@ class TestPurgeKeeps:
         assert ec2.deleted == [old]
 
     @pytest.mark.parametrize("failure", [access_denied, connection_error, no_versions])
-    def test_unreadable_launch_template_purges_nothing(self, snap, ec2, mocker, failure):
+    @pytest.mark.parametrize(
+        "call", ["describe_launch_template_versions", "get_launch_template_data", "get_parameter"]
+    )
+    def test_a_failed_read_purges_nothing(self, snap, ec2, ssm, mocker, call, failure):
+        """The snapshot that the failed read would have named can be any of them."""
         ec2.add(200)
         ec2.add(100)
-        mocker.patch.object(ec2, "describe_launch_template_versions", side_effect=failure)
+        mocker.patch.object(ssm if call == "get_parameter" else ec2, call, side_effect=failure)
         assert snap.backup() is not None
         assert ec2.deleted == []
 
-    def test_unreadable_instance_data_still_protects_launch_template(self, snap, ec2, ssm, mocker):
-        template, instance = ec2.add(120), ec2.add(100)
-        ssm.value = ec2.add(3)
-        ec2.template_snapshot, ec2.instance_snapshot = template, instance
-        mocker.patch.object(ec2, "get_launch_template_data", side_effect=access_denied)
-        snap.backup()
-        assert ec2.deleted == [instance]
-        assert template in ec2.snapshots
-
-    def test_unreadable_ssm_still_protects_launch_template(self, snap, ec2):
+    def test_a_missing_parameter_protects_nothing(self, snap, ec2):
         template, old = ec2.add(120), ec2.add(100)
         ec2.add(3)
         ec2.template_snapshot = template
