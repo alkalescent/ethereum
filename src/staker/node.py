@@ -375,33 +375,6 @@ class Node:
         self._add_process(self._mev(), "+++ MEV_BOOST +++")
         return self.processes, self.streams
 
-    def _signal_processes(self, sig: signal.Signals, prefix: str, *, hard: bool = True) -> None:
-        """Send a signal to all managed processes that still run.
-
-        Args:
-            sig: The signal to send.
-            prefix: Log message prefix.
-            hard: If False and kill_in_progress, skip signaling.
-        """
-        if hard or not self.kill_in_progress:
-            # Before the message, which waits if nobody reads the node's output. No client
-            # leaves processes of its own behind, so there is no group to signal.
-            for meta in self.processes:
-                meta["process"].send_signal(sig)
-            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
-
-    def _interrupt(self, **kwargs) -> None:
-        """Send SIGINT to all processes."""
-        self._signal_processes(signal.SIGINT, "Interrupting", **kwargs)
-
-    def _terminate(self, **kwargs) -> None:
-        """Send SIGTERM to all processes."""
-        self._signal_processes(signal.SIGTERM, "Terminating", **kwargs)
-
-    def _kill(self, **kwargs) -> None:
-        """Send SIGKILL to all processes."""
-        self._signal_processes(signal.SIGKILL, "Killing", **kwargs)
-
     def _print_line(self, prefix: str, line: bytes) -> str | None:
         """Print and log a line of process output.
 
@@ -642,20 +615,25 @@ class Node:
                 return True
         return self._all_processes_are_dead(processes)
 
-    def _handle_gracefully(self, *, hard: bool) -> bool:
+    def _handle_gracefully(self) -> bool:
         """Stop all processes with SIGINT, then SIGTERM, then SIGKILL.
 
         Each signal gets KILL_TIME to work before the next one. All processes get it at
         once: in turn, they could take longer than ECS_CONTAINER_STOP_TIMEOUT allows.
 
-        Args:
-            hard: Whether this is a hard stop (ignores kill_in_progress).
-
         Returns:
             True if all processes are dead.
         """
-        for send in (self._interrupt, self._terminate, self._kill):
-            send(hard=hard)
+        for sig, message in (
+            (signal.SIGINT, "Interrupting"),
+            (signal.SIGTERM, "Terminating"),
+            (signal.SIGKILL, "Killing"),
+        ):
+            # Before the message, which waits if nobody reads the node's output. No client
+            # leaves processes of its own behind, so there is no group to signal.
+            for meta in self.processes:
+                meta["process"].send_signal(sig)
+            print(f"{message} all processes...")
             if self._wait_for_exit(self.processes, self.streams):
                 return True
         return False
@@ -701,7 +679,7 @@ class Node:
                     break
 
             uptime = monotonic() - started_at
-            while not self._handle_gracefully(hard=False):
+            while not self._handle_gracefully():
                 # The old validator and a new one could sign the same duties
                 print("A client is still running after SIGKILL, so no new one starts...")
             if uptime < RESTART_WAIT:
@@ -711,7 +689,7 @@ class Node:
     def stop(self) -> None:
         """Stop the node gracefully, and create a final snapshot if it is draining."""
         self.kill_in_progress = True
-        stopped = self._handle_gracefully(hard=True)
+        stopped = self._handle_gracefully()
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
         if (
             self.env.should_manage_snapshots()

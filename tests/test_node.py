@@ -165,43 +165,6 @@ class TestNodeProcesses:
         assert "PATH" in names
         assert not [name for name in names if name.startswith(("VPN_", "AWS_"))]
 
-    def test_signal_processes_signals_only_running_ones(self, node, mocker):
-        """A process that has ended gives its ID back, and another one can get it."""
-        ended = subprocess.Popen([sys.executable, "-c", ""])
-        ended.wait()
-        running = MagicMock()
-        node.processes = [{"process": ended}, {"process": running}]
-        mock_kill = mocker.patch("os.kill")
-
-        node._signal_processes(signal.SIGINT, "Testing")
-
-        mock_kill.assert_not_called()
-        running.send_signal.assert_called_once_with(signal.SIGINT)
-
-    def test_interrupt_sends_sigint(self, node, mocker):
-        mock_signal = mocker.patch.object(node, "_signal_processes")
-        node._interrupt(hard=True)
-        mock_signal.assert_called_once()
-        call_args = mock_signal.call_args
-        assert call_args[0][0] == signal.SIGINT
-        assert call_args[0][1] == "Interrupting"
-
-    def test_terminate_sends_sigterm(self, node, mocker):
-        mock_signal = mocker.patch.object(node, "_signal_processes")
-        node._terminate(hard=True)
-        mock_signal.assert_called_once()
-        call_args = mock_signal.call_args
-        assert call_args[0][0] == signal.SIGTERM
-        assert call_args[0][1] == "Terminating"
-
-    def test_kill_sends_sigkill(self, node, mocker):
-        mock_signal = mocker.patch.object(node, "_signal_processes")
-        node._kill(hard=True)
-        mock_signal.assert_called_once()
-        call_args = mock_signal.call_args
-        assert call_args[0][0] == signal.SIGKILL
-        assert call_args[0][1] == "Killing"
-
 
 class TestNodeLogging:
     """Tests for Node logging functionality."""
@@ -743,11 +706,27 @@ class TestNodeGracefulShutdown:
         for _ in range(2):
             node._add_process(client(), "PREFIX")
 
-        assert node._handle_gracefully(hard=False) is (ends_on is not None)
+        assert node._handle_gracefully() is (ends_on is not None)
 
         times = {sig: 1000.0 + i * KILL_TIME for i, sig in enumerate(sent)}
         assert signals == [(sig, times[sig]) for sig in sent for _ in range(2)]
         assert clock.now == times[sent[-1]] + (KILL_TIME if ends_on is None else 0)
+
+    def test_a_stop_signals_only_the_clients_that_run(self, node, mocker, clock):
+        """A process that has ended gives its ID back, and another one can get it."""
+        ended = subprocess.Popen([sys.executable, "-c", ""], stdout=subprocess.PIPE)
+        ended.wait()
+        running = MagicMock()
+        running.poll.return_value = None
+        running.send_signal.side_effect = lambda _: setattr(running.poll, "return_value", 0)
+        node._add_process(ended, "ENDED")
+        node._add_process(running, "RUNNING")
+        mock_kill = mocker.patch("os.kill")
+
+        assert node._handle_gracefully() is True
+
+        mock_kill.assert_not_called()
+        running.send_signal.assert_called_once_with(signal.SIGINT)
 
     def test_a_client_can_write_more_than_a_pipe_holds_while_it_stops(self, node, mocker, capsys):
         """It waits for a reader once the pipe is full, so it ends only if somebody reads."""
@@ -769,7 +748,7 @@ time.sleep(60)
         node._add_process(process, "PREFIX")
         assert process.stdout.readline() == b"ready\n"
 
-        assert node._handle_gracefully(hard=False) is True
+        assert node._handle_gracefully() is True
 
         assert process.wait() == 0
         assert capsys.readouterr().out.count("PREFIX last line") == 200
@@ -791,7 +770,7 @@ time.sleep(60)
         process.wait()
         start = monotonic()
 
-        assert node._handle_gracefully(hard=False) is True
+        assert node._handle_gracefully() is True
 
         assert monotonic() - start < 4
         assert "PREFIX last line" in capsys.readouterr().out
@@ -802,7 +781,7 @@ time.sleep(60)
         mocker.patch.object(
             node,
             "_handle_gracefully",
-            side_effect=lambda **_: marks.append(node.kill_in_progress),
+            side_effect=lambda: marks.append(node.kill_in_progress),
         )
 
         node.stop()
@@ -883,7 +862,7 @@ class TestNodeRun:
             clock.now += uptime
             return []
 
-        def stop(**_):
+        def stop():
             clock.now += 5
             events.append(("stop", clock.now))
             return True
