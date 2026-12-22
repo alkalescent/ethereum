@@ -351,14 +351,11 @@ class Node:
             self.processes.pop()
             self.streams.pop()
 
-    def _start(self) -> tuple[list[ProcessMeta], list[PrefixedStream]]:
+    def _start(self) -> None:
         """Start all node processes.
 
         Optionally connects to VPN first, then starts execution, consensus,
         validation, and MEV-boost processes. A halted validator stays off.
-
-        Returns:
-            Tuple of (processes list, stdout streams list).
         """
         self.processes = []
         self.streams = []
@@ -373,7 +370,6 @@ class Node:
         else:
             self._add_process(self._validation(), VALIDATION_PREFIX)
         self._add_process(self._mev(), "+++ MEV_BOOST +++")
-        return self.processes, self.streams
 
     def _print_line(self, prefix: str, line: bytes) -> str | None:
         """Print and log a line of process output.
@@ -656,12 +652,12 @@ class Node:
         while True:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
-            processes, streams = self._start()
+            self._start()
             started_at = monotonic()
 
             while True:
                 # The checks below also run while no client writes anything
-                logs = self._stream_logs(self._ready_streams(streams, timeout=1))
+                logs = self._stream_logs(self._ready_streams(self.streams, timeout=1))
                 check_failed = self._halt_on_doppelganger(logs)
                 if self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS):
                     print("Pausing node to initiate snapshot.")
@@ -675,7 +671,7 @@ class Node:
                         self._show_halt()
                 else:
                     self._restart_stuck_validator(logs)
-                if self._any_process_is_dead(processes):
+                if self._any_process_is_dead(self.processes):
                     break
 
             uptime = monotonic() - started_at

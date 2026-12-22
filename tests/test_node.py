@@ -453,7 +453,7 @@ class TestNodeValidatorRestart:
         mocker.patch.object(node.snapshot, "backup")
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node.snapshot, "is_older_than", return_value=False)
-        start = mocker.patch.object(node, "_start", return_value=([], []))
+        start = mocker.patch.object(node, "_start")
         mocker.patch(
             "staker.node.select.select",
             side_effect=[([], [], []), ([], [], []), KeyboardInterrupt],
@@ -498,7 +498,7 @@ class TestNodeValidatorRestart:
         """Run the loop over batches of log lines, each made when it is read."""
         mocker.patch.object(node.snapshot, "backup")
         mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch.object(node, "_start")
         mocker.patch("staker.node.select.select", return_value=([], [], []))
         mocker.patch.object(node, "_stream_logs", side_effect=chain(batches, [KeyboardInterrupt]))
         with pytest.raises(KeyboardInterrupt):
@@ -536,15 +536,15 @@ class TestNodeValidatorRestart:
         for name in vars(clients):
             mocker.patch.object(again, f"_{name}", getattr(clients, name))
 
-        processes, streams = again._start()
+        again._start()
 
         clients.validation.assert_not_called()
-        assert [meta["prefix"] for meta in processes] == [
+        assert [meta["prefix"] for meta in again.processes] == [
             "<<< EXECUTION >>>",
             "[[[ CONSENSUS ]]]",
             "+++ MEV_BOOST +++",
         ]
-        assert len(streams) == 3
+        assert len(again.streams) == 3
 
         os.remove(node.halt_file)
         cleared = Node(env=node.env, snapshot=NoOpSnapshotManager())
@@ -658,7 +658,7 @@ os.write(1, {line[cut:]})
         node.runner_failed_at = node.halt_shown_at = clock.now
         node.validator_halted = due == "_show_halt"
         mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch.object(node, "_start")
         mocker.patch.object(node, due, side_effect=KeyboardInterrupt)
 
         with pytest.raises(KeyboardInterrupt):
@@ -838,7 +838,7 @@ class TestNodeRun:
         """Test run starts all processes."""
         mocker.patch.object(node.snapshot, "backup")
         mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mock_start = mocker.patch.object(node, "_start", return_value=([], []))
+        mock_start = mocker.patch.object(node, "_start")
         mocker.patch("staker.node.select.select", side_effect=KeyboardInterrupt)
         mocker.patch.object(node, "_handle_gracefully")
 
@@ -856,7 +856,6 @@ class TestNodeRun:
             events.append(("start", clock.now))
             if len(events) > 2:
                 raise KeyboardInterrupt
-            return [], []
 
         def read(_rstreams):
             clock.now += uptime
@@ -893,7 +892,6 @@ class TestNodeRun:
             stuck = MagicMock()
             stuck.poll.side_effect = lambda: -9 if clock.now >= ends_at else None
             node._add_process(stuck, "STUCK")
-            return node.processes, node.streams
 
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node, "_start", side_effect=start)
@@ -908,7 +906,7 @@ class TestNodeRun:
         code = "import os, time; os.close(1); os.close(2); time.sleep(0.5)"
         node._add_process(node._run_cmd([sys.executable, "-c", code]), "PREFIX")
         mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch.object(node, "_start")
         mocker.patch.object(node, "_handle_gracefully", side_effect=KeyboardInterrupt)
         spy = mocker.spy(select, "select")
 
@@ -957,11 +955,10 @@ class TestNodeRun:
         client.send_signal.side_effect = receive
         node._add_process(client, "[[[ CONSENSUS ]]]")
         node.runner_failed_at = clock.now - VALIDATOR_RESTART_WAIT
-        clients = (node.processes, node.streams)
         logs = ["[[[ CONSENSUS ]]] Beacon backfilling failed"] if cause == "backfill" else []
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node.snapshot, "is_older_than", return_value=cause == "snapshot")
-        mocker.patch.object(node, "_start", side_effect=[clients, KeyboardInterrupt])
+        mocker.patch.object(node, "_start", side_effect=[None, KeyboardInterrupt])
         mocker.patch.object(node, "_stream_logs", side_effect=chain([logs], repeat([])))
         restart = mocker.patch.object(node, "_restart_validator")
 
@@ -1226,7 +1223,7 @@ class TestNodeStart:
             for name in ("_execution", "_consensus", "_validation", "_mev")
         ]
 
-        processes, streams = node._start()
+        node._start()
 
         prefixes = [
             "xxx OPENVPN__ xxx",
@@ -1235,11 +1232,9 @@ class TestNodeStart:
             "(( _VALIDATION ))",
             "+++ MEV_BOOST +++",
         ]
-        assert [meta["process"] for meta in processes] == [vpn, *clients]
-        assert [meta["prefix"] for meta in processes] == prefixes
-        assert [stream.prefix for stream in streams] == prefixes
-        assert node.processes is processes
-        assert node.streams is streams
+        assert [meta["process"] for meta in node.processes] == [vpn, *clients]
+        assert [meta["prefix"] for meta in node.processes] == prefixes
+        assert [stream.prefix for stream in node.streams] == prefixes
 
     @pytest.fixture
     def client(self):
@@ -1420,7 +1415,6 @@ from staker import node
 
 def start(self):
     self._add_process(self._run_cmd([sys.executable, "-c", {client!r}]), "CLIENT")
-    return self.processes, self.streams
 
 node.Node._start = start
 node.Booster.get_relays = lambda self: []
