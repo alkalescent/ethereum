@@ -229,6 +229,11 @@ Resources:
             - ContainerPath: /mnt/ebs
               ReadOnly: false
               SourceVolume: EBSVol
+            # The validator's database, which keeps the keys from signing twice, is in Prysm's
+            # default ~/.eth2. Without this mount every task starts with an empty one.
+            - ContainerPath: /root/.eth2
+              ReadOnly: false
+              SourceVolume: ValidatorDB
           Interactive: true
           PseudoTerminal: true
           LogConfiguration:
@@ -254,6 +259,9 @@ Resources:
         - Host: 
             SourcePath: /mnt/ebs
           Name: EBSVol
+        - Host:
+            SourcePath: /mnt/ebs/validator-db
+          Name: ValidatorDB
   SecurityGroup:
       Type: AWS::EC2::SecurityGroup
       Properties:
@@ -428,6 +436,16 @@ Resources:
                 echo "Snapshot EBS volume loaded."
             fi
             mount -o nouuid /dev/sdx /mnt/ebs
+            # Mount the volume again after a host reboot. Docker starts after it, and fails
+            # to start if it can't be mounted, so no task runs on the root disk's /mnt/ebs.
+            EBS_UUID=$(blkid -s UUID -o value /dev/sdx)
+            if [ -n "$EBS_UUID" ]; then
+                echo "UUID=$EBS_UUID /mnt/ebs xfs defaults,nofail,nouuid,x-systemd.before=docker.service,x-systemd.required-by=docker.service 0 2" >> /etc/fstab
+            else
+                echo "No filesystem UUID on /dev/sdx, so /mnt/ebs is not in /etc/fstab."
+            fi
+            # Host side of the ValidatorDB mount
+            mkdir -p /mnt/ebs/validator-db
             
             # Write volume id to volume
             awk -F' '  '{print $NF}' <<< $(/sbin/ebsnvme-id /dev/sdx -v) > /mnt/ebs/VOLUME_ID

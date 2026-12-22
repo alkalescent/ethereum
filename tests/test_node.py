@@ -896,6 +896,14 @@ class TestNodeClientProcesses:
         call_args = mock_run.call_args[0][0]
         assert "--enable-doppelganger" in call_args
 
+    def test_validation_leaves_database_path_to_prysm(self, node, mocker):
+        """A --datadir away from the database Prysm uses today would start it empty."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._validation()
+
+        call_args = mock_run.call_args[0][0]
+        assert not any(arg.startswith("--datadir") for arg in call_args)
+
     def test_mev_includes_relays(self, node, mocker):
         node.relays = ["http://relay1", "http://relay2"]
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
