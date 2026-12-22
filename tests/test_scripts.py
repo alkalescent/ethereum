@@ -13,24 +13,32 @@ SCRIPTS = Path(__file__).parents[1] / "scripts"
 pytestmark = pytest.mark.skipif(not SCRIPTS.is_dir(), reason="no scripts folder")
 
 
-def docker_args(script: str, tmp_path: Path, **env: str) -> list[str]:
-    """Run a script with a docker that only prints its arguments, and return those.
+def run(
+    script: str, tmp_path: Path, command: str, body: str, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """Run a script with a shell body in place of the one command that it needs.
 
-    PATH holds nothing else, so the script can't reach the real docker, and source does
+    PATH holds nothing else, so the script can't reach the real command, and source does
     nothing, so the settings are the ones in env.
     """
-    docker = tmp_path / "docker"
-    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    docker.chmod(0o755)
+    stand_in = tmp_path / command
+    stand_in.write_text(f"#!/bin/sh\n{body}\n")
+    stand_in.chmod(0o755)
     bash = shutil.which("bash")
     assert bash is not None
-    result = subprocess.run(
+    return subprocess.run(
         [bash, "-c", 'source() { :; }; . "$0"', str(SCRIPTS / script)],
+        cwd=tmp_path,
         env={"PATH": str(tmp_path), "HOME": "/home/staker", **env},
         capture_output=True,
         text=True,
-        check=True,
     )
+
+
+def docker_args(script: str, tmp_path: Path, **env: str) -> list[str]:
+    """Return the arguments that a script gives to docker."""
+    result = run(script, tmp_path, "docker", 'printf "%s\\n" "$@"', **env)
+    result.check_returncode()
     return result.stdout.splitlines()
 
 
@@ -42,7 +50,20 @@ def test_run_keeps_the_validator_database(tmp_path):
     assert "/home/staker/.eth2validators/db:/root/.eth2" in mounts
 
 
-def test_kill_interrupts_the_node_and_waits_for_its_end(tmp_path):
-    args = docker_args("kill.sh", tmp_path)
+@pytest.mark.parametrize(
+    ("answers", "ended"),
+    [
+        ("", True),
+        ("wait) exit 1 ;;", True),  # --rm has already removed the container
+        ("wait) exit 1 ;; ps) echo 1f2e3d ;;", False),  # the connection was lost for a while
+        ("wait) exit 1 ;; ps) exit 1 ;;", False),  # and here it still is
+    ],
+)
+def test_kill_succeeds_only_once_the_node_has_ended(tmp_path, answers, ended):
+    body = f'echo "$@" >> calls\ncase $1 in {answers} esac'
 
-    assert args == ["kill", "--signal=SIGINT", "ethereum", "wait", "ethereum"]
+    result = run("kill.sh", tmp_path, "docker", body)
+
+    assert (result.returncode == 0) is ended
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls[:2] == ["kill --signal=SIGINT ethereum", "wait ethereum"]
