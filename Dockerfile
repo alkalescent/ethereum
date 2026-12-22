@@ -28,7 +28,7 @@ ENV PRYSM_DIR="${ETH_DIR}${PRYSM_DIR_BASE}"
 RUN apt-get update && \
     apt-get install -y python3 git curl bash make && \
     rm -rf /var/lib/apt/lists/* && \
-    curl -LsSf https://astral.sh/uv/0.13.7/install.sh | sh
+    curl -LsSf https://astral.sh/uv/0.13.15/install.sh | sh
 
 ENV PATH="${HOME}/.local/bin:${PATH}"
 

@@ -46,8 +46,11 @@ dev = [
     "pytest-mock",
     "pytest-xdist",
     "qrcode[pil]",
-    "ruff",
-    "ty>=0.0.18",
+    # Exact versions: a new ruff can restyle code that `make lint` checks, and a
+    # new ty can report new findings, so each arrives as its own update instead
+    # of inside a lock refresh.
+    "ruff==0.17.7",
+    "ty==1.4.0",
 ]
 
 [tool.ruff]

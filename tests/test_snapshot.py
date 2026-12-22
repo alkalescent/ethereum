@@ -1,5 +1,6 @@
 """Tests for snapshot management."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -48,6 +49,22 @@ class TestSnapshot:
         mocker.patch("staker.snapshot.boto3.client")
         mocker.patch("staker.snapshot.AWS", False)  # Prevent file reads
         return mocker
+
+    def test_clients_use_legacy_retries(self, mocker, monkeypatch):
+        """Makes real clients (no request is sent), since a mock hides the retry mode."""
+        mocker.patch("staker.snapshot.AWS", False)  # Prevent file reads
+        mocker.patch("staker.snapshot.boto3.DEFAULT_SESSION", None)
+        monkeypatch.delenv("AWS_PROFILE", raising=False)
+        monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+        snapshot = Snapshot()
+
+        clients = (snapshot.ec2, snapshot.ssm, snapshot.auto, snapshot.ecs)
+        assert [client.meta.config.retries["mode"] for client in clients] == ["legacy"] * 4
 
     def test_is_older_than_none(self, mock_boto3):
         snapshot = Snapshot()
