@@ -66,8 +66,6 @@ jobs:
       contents: read
       pull-requests: write  # Needed for the version preview comment
       id-token: write  # Required for OIDC trusted publishing to TestPyPI
-    outputs:
-      pypi_version: ${{ steps.set-version.outputs.pypi_version }}
     environment:
       name: testpypi
       url: https://test.pypi.org/p/staker

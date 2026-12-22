@@ -34,7 +34,7 @@ def get_env_bool(var_name: str) -> bool:
         True if the environment variable is set to 'true' (case-insensitive),
         False otherwise.
     """
-    return bool(os.environ.get(var_name) and os.environ[var_name].lower() == "true")
+    return os.environ.get(var_name, "").lower() == "true"
 
 
 AWS: bool = get_env_bool("AWS")

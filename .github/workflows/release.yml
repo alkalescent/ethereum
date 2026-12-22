@@ -35,8 +35,6 @@ jobs:
       contents: write  # Needed to push the version tag
     outputs:
       new_version: ${{ steps.version.outputs.new_tag }}
-      tag_name: ${{ steps.version.outputs.new_tag }}
-      pypi_version: ${{ steps.set-version.outputs.pypi_version }}
     
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,21 +52,6 @@ jobs:
         TAG_CONTEXT: repo
         BRANCH_HISTORY: compare
         INITIAL_VERSION: 0.1.0
-    
-    - name: Update version in pyproject.toml
-      id: set-version
-      run: |
-        # Strip 'v' prefix for PyPI-compatible version
-        PYPI_VERSION="${NEW_TAG#v}"
-        sed -i "s/^version = .*/version = \"$PYPI_VERSION\"/" pyproject.toml
-        echo "Tag version: $NEW_TAG"
-        echo "PyPI version: $PYPI_VERSION"
-        echo "pypi_version=$PYPI_VERSION" >> "$GITHUB_OUTPUT"
-        grep "^version" pyproject.toml
-      env:
-        NEW_TAG: ${{ steps.version.outputs.new_tag }}
-    # Note: Version is injected locally for this job only.
-    # Not committed to repo - downstream jobs inject version from tag.
 
   publish:
     name: Publish PyPI
@@ -125,15 +108,10 @@ jobs:
       contents: write  # Needed to create the GitHub release
     
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        ref: ${{ github.sha }}
-        persist-credentials: false
-
     - name: Create Release
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       with:
-        tag_name: ${{ needs.version.outputs.tag_name }}
+        tag_name: ${{ needs.version.outputs.new_version }}
         generate_release_notes: true
         draft: false
         prerelease: ${{ contains(needs.version.outputs.new_version, 'alpha') || contains(needs.version.outputs.new_version, 'beta') || contains(needs.version.outputs.new_version, 'rc') }}

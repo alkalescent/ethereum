@@ -129,6 +129,7 @@ class Node:
         self.env = env
         self.snapshot = snapshot
         self.booster = booster or Booster()
+        self.network = "hoodi" if DEV else "mainnet"
 
         on_mac = platform == "darwin"
         prefix = env.get_data_prefix() if DOCKER else home_dir
@@ -195,12 +196,8 @@ class Node:
             "--http.api",
             "eth,net",
             "--state.scheme=path",
+            f"--{self.network}",
         ]
-
-        if DEV:
-            args.append("--hoodi")
-        else:
-            args.append("--mainnet")
 
         if DOCKER:
             args.append(f"--datadir={self.geth_data_dir}")
@@ -232,19 +229,16 @@ class Node:
             # DEPRECATED
             # "--enable-historical-state-representation",
         ]
-
-        # Network-specific configuration
-        network = "hoodi" if DEV else "mainnet"
-        args.append(f"--{network}")
+        args.append(f"--{self.network}")
 
         # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
-        checkpoint_url = get_checkpoint_url(network)
+        checkpoint_url = get_checkpoint_url(self.network)
         args.append(f"--checkpoint-sync-url={checkpoint_url}")
         args.append(f"--genesis-beacon-api-url={checkpoint_url}")
 
         # Try to fetch weak subjectivity checkpoint, but don't fail if unavailable
         try:
-            checkpoint = get_checkpoint(network)
+            checkpoint = get_checkpoint(self.network)
             args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
         except Exception as e:
             warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
@@ -252,10 +246,6 @@ class Node:
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
-
-        p2p_host = self.env.get_p2p_host_dns(DEV)
-        if p2p_host:
-            args.append(f"--p2p-host-dns={p2p_host}")
 
         cmd = ["beacon-chain"] + args
         return self._run_cmd(cmd)
@@ -273,13 +263,8 @@ class Node:
             f"--wallet-dir={self.prysm_wallet_dir}",
             f"--suggested-fee-recipient={ETH_ADDR}",
             f"--wallet-password-file={self.prysm_wallet_dir}/password.txt",
+            f"--{self.network}",
         ]
-
-        if DEV:
-            args.append("--hoodi")
-        else:
-            args.append("--mainnet")
-
         cmd = ["validator"] + args
         return self._run_cmd(cmd)
 
@@ -289,13 +274,7 @@ class Node:
         Returns:
             The mev-boost process handle.
         """
-        args = ["-relay-check"]
-        if DEV:
-            args.append("-hoodi")
-        else:
-            args.append("-mainnet")
-
-        args += ["-relays", ",".join(self.relays)]
+        args = ["-relay-check", f"-{self.network}", "-relays", ",".join(self.relays)]
         cmd = ["mev-boost"] + args
         return self._run_cmd(cmd)
 
@@ -372,14 +351,11 @@ class Node:
             self.processes.pop()
             self.streams.pop()
 
-    def _start(self) -> tuple[list[ProcessMeta], list[PrefixedStream]]:
+    def _start(self) -> None:
         """Start all node processes.
 
         Optionally connects to VPN first, then starts execution, consensus,
         validation, and MEV-boost processes. A halted validator stays off.
-
-        Returns:
-            Tuple of (processes list, stdout streams list).
         """
         self.processes = []
         self.streams = []
@@ -394,34 +370,6 @@ class Node:
         else:
             self._add_process(self._validation(), VALIDATION_PREFIX)
         self._add_process(self._mev(), "+++ MEV_BOOST +++")
-        return self.processes, self.streams
-
-    def _signal_processes(self, sig: signal.Signals, prefix: str, *, hard: bool = True) -> None:
-        """Send a signal to all managed processes that still run.
-
-        Args:
-            sig: The signal to send.
-            prefix: Log message prefix.
-            hard: If False and kill_in_progress, skip signaling.
-        """
-        if hard or not self.kill_in_progress:
-            # Before the message, which waits if nobody reads the node's output. No client
-            # leaves processes of its own behind, so there is no group to signal.
-            for meta in self.processes:
-                meta["process"].send_signal(sig)
-            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
-
-    def _interrupt(self, **kwargs) -> None:
-        """Send SIGINT to all processes."""
-        self._signal_processes(signal.SIGINT, "Interrupting", **kwargs)
-
-    def _terminate(self, **kwargs) -> None:
-        """Send SIGTERM to all processes."""
-        self._signal_processes(signal.SIGTERM, "Terminating", **kwargs)
-
-    def _kill(self, **kwargs) -> None:
-        """Send SIGKILL to all processes."""
-        self._signal_processes(signal.SIGKILL, "Killing", **kwargs)
 
     def _print_line(self, prefix: str, line: bytes) -> str | None:
         """Print and log a line of process output.
@@ -487,7 +435,7 @@ class Node:
         ]
 
     def _backfilling_failed(self, logs: list[str | None]) -> bool:
-        """Check whether the beacon chain has reported that its backfilling failed.
+        """Check whether Geth has reported that its beacon backfilling failed.
 
         Args:
             logs: List of log lines to check.
@@ -581,9 +529,7 @@ class Node:
         """Stop the validator, and start a new one unless it is halted.
 
         The other processes keep running. Sends SIGINT, waits for KILL_TIME, then sends
-        SIGKILL if needed. The new process and its stream take the old ones' places in
-        self.processes and self.streams, the lists the run loop reads. A halted
-        validator only leaves them, and one that outlasts SIGKILL stays in them.
+        SIGKILL if needed. A validator that outlasts it stays in self.processes.
         """
         index = next(
             i for i, meta in enumerate(self.processes) if meta["prefix"] == VALIDATION_PREFIX
@@ -602,15 +548,9 @@ class Node:
             self.runner_failed_at = monotonic()
             return
         self.runner_failed_at = None
-        if self._is_halted():
-            del self.processes[index], self.streams[index]
-            return
-
-        new = self._validation()
-        stdout = new.stdout
-        assert stdout is not None
-        self.processes[index] = {"process": new, "prefix": VALIDATION_PREFIX}
-        self.streams[index] = PrefixedStream(stdout, VALIDATION_PREFIX)
+        del self.processes[index], self.streams[index]
+        if not self._is_halted():
+            self._add_process(self._validation(), VALIDATION_PREFIX)
 
     def _all_processes_are_dead(self, processes: list[ProcessMeta]) -> bool:
         """Check if all processes have terminated.
@@ -663,20 +603,25 @@ class Node:
                 return True
         return self._all_processes_are_dead(processes)
 
-    def _handle_gracefully(self, *, hard: bool) -> bool:
+    def _handle_gracefully(self) -> bool:
         """Stop all processes with SIGINT, then SIGTERM, then SIGKILL.
 
         Each signal gets KILL_TIME to work before the next one. All processes get it at
         once: in turn, they could take longer than ECS_CONTAINER_STOP_TIMEOUT allows.
 
-        Args:
-            hard: Whether this is a hard stop (ignores kill_in_progress).
-
         Returns:
             True if all processes are dead.
         """
-        for send in (self._interrupt, self._terminate, self._kill):
-            send(hard=hard)
+        for sig, message in (
+            (signal.SIGINT, "Interrupting"),
+            (signal.SIGTERM, "Terminating"),
+            (signal.SIGKILL, "Killing"),
+        ):
+            # Before the message, which waits if nobody reads the node's output. No client
+            # leaves processes of its own behind, so there is no group to signal.
+            for meta in self.processes:
+                meta["process"].send_signal(sig)
+            print(f"{message} all processes...")
             if self._wait_for_exit(self.processes, self.streams):
                 return True
         return False
@@ -687,24 +632,22 @@ class Node:
         Manages snapshot updates, starts all processes, monitors output,
         and handles restarts when needed.
         """
-        if self.env.should_manage_snapshots():
-            terminate = self.snapshot.update()
-            if terminate:
-                self.terminating = True
-                self.snapshot.terminate()
-                while self.terminating:
-                    print("Waiting for stale EC2 instance to terminate...")
-                    sleep(5)
+        if self.snapshot.update():
+            self.terminating = True
+            self.snapshot.terminate()
+            while self.terminating:
+                print("Waiting for stale EC2 instance to terminate...")
+                sleep(5)
 
         while True:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
-            processes, streams = self._start()
+            self._start()
             started_at = monotonic()
 
             while True:
                 # The checks below also run while no client writes anything
-                logs = self._stream_logs(self._ready_streams(streams, timeout=1))
+                logs = self._stream_logs(self._ready_streams(self.streams, timeout=1))
                 check_failed = self._halt_on_doppelganger(logs)
                 if self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS):
                     print("Pausing node to initiate snapshot.")
@@ -718,11 +661,11 @@ class Node:
                         self._show_halt()
                 else:
                     self._restart_stuck_validator(logs)
-                if self._any_process_is_dead(processes):
+                if self._any_process_is_dead(self.processes):
                     break
 
             uptime = monotonic() - started_at
-            while not self._handle_gracefully(hard=False):
+            while not self._handle_gracefully():
                 # The old validator and a new one could sign the same duties
                 print("A client is still running after SIGKILL, so no new one starts...")
             if uptime < RESTART_WAIT:
@@ -732,13 +675,9 @@ class Node:
     def stop(self) -> None:
         """Stop the node gracefully, and create a final snapshot if it is draining."""
         self.kill_in_progress = True
-        stopped = self._handle_gracefully(hard=True)
+        stopped = self._handle_gracefully()
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
-        if (
-            self.env.should_manage_snapshots()
-            and self.snapshot.instance_is_draining()
-            and not self.terminating
-        ):
+        if self.snapshot.instance_is_draining() and not self.terminating:
             self.snapshot.force_create()
             self.snapshot.update()
 

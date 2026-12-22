@@ -3,7 +3,6 @@
 set -eu
 source config.env
 
-
 VPN="${VPN:-true}"
 
 # The validator's database is in the container's ~/.eth2, which --rm deletes with the
@@ -12,7 +11,6 @@ VPN="${VPN:-true}"
 # Docker keeps a copy of the output, without a limit by default. The local driver has one.
 docker run \
     --env ETH_ADDR="${ETH_ADDR}" \
-    --env AWS_DEFAULT_REGION=us-east-1 \
     --env DOCKER=true \
     --env VPN_USER="${VPN_USER}" \
     --env VPN_PASS="${VPN_PASS}" \

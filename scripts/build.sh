@@ -2,8 +2,6 @@
 
 set -eu
 
-# Source configurations
-source config.env
 source versions.env
 
 docker build \

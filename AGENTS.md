@@ -2,7 +2,7 @@
 
 ## Overview
 
-This repo is a Python CLI tool (`staker/`) for orchestrating Ethereum staking nodes — managing execution and consensus clients, MEV-boost, snapshots, config, and deployments via Docker on AWS ECS.
+This repo is a Python CLI tool (`src/staker/`) that runs an Ethereum staking node: the execution and consensus clients, the validator, and MEV-boost, in one Docker container, locally or on AWS ECS with EBS snapshots.
 
 ## CI Checks
 
@@ -17,7 +17,7 @@ make cov       # pytest with coverage (threshold enforced)
 ## Running Checks Locally
 
 ```bash
-make ci DEV=1          # install deps (frozen lockfile, requires uv)
+make ci                # install deps (frozen lockfile, requires uv)
 make lint              # lint + format check
 make type              # type check (ty)
 make test              # unit tests only
@@ -27,12 +27,12 @@ make format            # auto-fix lint + format
 
 ## Project Structure
 
-- `src/staker/` — core CLI module (node orchestration, config, environment, snapshots, MEV-boost, utils)
-- `tests/` — pytest unit tests
-- `scripts/` — utility scripts (build, deploy, QR codes, update)
-- `config/` — configuration files
-- `pyproject.toml` — project config, dependencies, and tool settings
-- `Makefile` — build/test/lint/deploy commands
+- `src/staker/`: core CLI module (node orchestration, config, environment, snapshots, MEV-boost, utils)
+- `tests/`: pytest unit tests
+- `scripts/`: utility scripts (build, deploy, QR codes, update)
+- `vpn/`: setup of the VPN's files in the image
+- `pyproject.toml`: project config, dependencies, and tool settings
+- `Makefile`: build/test/lint/deploy commands
 
 ## Key Conventions
 
@@ -40,4 +40,4 @@ make format            # auto-fix lint + format
 - **Type checker**: `ty` (astral, not mypy)
 - **Linter/Formatter**: `ruff`
 - **Test runner**: `pytest` with `pytest-xdist` (`-n auto`) and `pytest-cov`
-- **Python version**: 3.13
+- **Python version**: 3.11 or later (CI runs 3.13, the image has Ubuntu's 3.12)

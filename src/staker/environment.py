@@ -36,32 +36,11 @@ class Environment(ABC):
         ...
 
     @abstractmethod
-    def get_p2p_host_dns(self, is_dev: bool) -> str | None:
-        """Get P2P host DNS for beacon chain.
-
-        Args:
-            is_dev: Whether running in dev/testnet mode.
-
-        Returns:
-            The DNS hostname, or None if not applicable.
-        """
-        ...
-
-    @abstractmethod
     def use_colored_logs(self) -> bool:
         """Whether to use colored console output.
 
         Returns:
             True if colored output should be used.
-        """
-        ...
-
-    @abstractmethod
-    def should_manage_snapshots(self) -> bool:
-        """Whether to manage EBS snapshots.
-
-        Returns:
-            True if snapshot management is enabled.
         """
         ...
 
@@ -77,18 +56,9 @@ class AWSEnvironment(Environment):
         """Get data prefix for AWS environment."""
         return "/mnt/ebs"
 
-    def get_p2p_host_dns(self, is_dev: bool) -> str | None:
-        """Get P2P host DNS for AWS environment."""
-        # return f"aws.{'dev.' if is_dev else ''}eth.machine.one"
-        return None
-
     def use_colored_logs(self) -> bool:
         """AWS uses plain logs for CloudWatch."""
         return False
-
-    def should_manage_snapshots(self) -> bool:
-        """AWS environment manages EBS snapshots."""
-        return True
 
 
 class LocalEnvironment(Environment):
@@ -103,14 +73,6 @@ class LocalEnvironment(Environment):
         """Get data prefix for local environment."""
         return "/mnt/ebs"
 
-    def get_p2p_host_dns(self, is_dev: bool) -> str | None:
-        """Local environment doesn't use P2P host DNS."""
-        return None
-
     def use_colored_logs(self) -> bool:
         """Local environment uses colored logs."""
         return True
-
-    def should_manage_snapshots(self) -> bool:
-        """Local environment doesn't manage snapshots."""
-        return False

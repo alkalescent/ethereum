@@ -14,7 +14,7 @@ concurrency: deploy-${{ github.event_name == 'workflow_dispatch' && github.ref_n
 
 env:
   DEPLOY_ENV: ${{ fromJSON('["dev", "prod"]')[github.ref_name == 'master'] }}
-  # A pull request builds the image that make build makes, and AWS runs arm64
+  # A pull request builds for amd64, as make build does, and AWS runs arm64
   ARCH: ${{ github.event_name == 'pull_request' && 'amd64' || 'arm64' }}
   # Set AWS=true in repo variables to enable full deploy, otherwise dry-run
   AWS: ${{ vars.AWS || 'false' }}

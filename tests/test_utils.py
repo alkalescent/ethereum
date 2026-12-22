@@ -11,55 +11,25 @@ from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_checkpoint, get_pub
 class TestColorizeLog:
     """Tests for colorize_log function."""
 
-    def test_colorizes_execution(self):
-        result = colorize_log("EXECUTION started").markup
-        assert "[bold magenta]EXECUTION[/bold magenta]" in result
-
-    def test_colorizes_consensus(self):
-        result = colorize_log("CONSENSUS syncing").markup
-        assert "[bold cyan]CONSENSUS[/bold cyan]" in result
-
-    def test_colorizes_validation(self):
-        result = colorize_log("VALIDATION active").markup
-        assert "[bold yellow]VALIDATION[/bold yellow]" in result
-
-    def test_colorizes_mev_boost(self):
-        result = colorize_log("MEV_BOOST connected").markup
-        assert "[bold green]MEV_BOOST[/bold green]" in result
-
-    def test_colorizes_info_level(self):
-        result = colorize_log("level=info msg=test").markup
-        assert "[green]level=info[/green]" in result
-
-    def test_colorizes_warning_level(self):
-        result = colorize_log("level=warning msg=test").markup
-        assert "[bright_yellow]level=warning[/bright_yellow]" in result
-
-    def test_colorizes_error_level(self):
-        result = colorize_log("level=error msg=test").markup
-        assert "[bright_red]level=error[/bright_red]" in result
-
-    def test_colorizes_openvpn(self):
-        result = colorize_log("OPENVPN connected").markup
-        assert result == "[orange1]OPENVPN[/orange1] connected"
-
-    def test_colorizes_whole_warning(self):
-        result = colorize_log("WARNING disk low").markup
-        assert result == "[bright_yellow]WARNING[/bright_yellow] disk low"
-
-    def test_colorizes_warn(self):
-        result = colorize_log("WARN [11-25|12:00:00.000] Dropped peer").markup
-        assert result == "[bright_yellow]WARN[/bright_yellow] [11-25|12:00:00.000] Dropped peer"
-
-    def test_colorizes_each_keyword(self):
-        result = colorize_log("EXECUTION INFO level=info").markup
-        assert result == (
-            "[bold magenta]EXECUTION[/bold magenta] [green]INFO[/green] [green]level=info[/green]"
-        )
-
-    def test_no_color_for_unknown(self):
-        result = colorize_log("some random text").markup
-        assert result == "some random text"
+    @pytest.mark.parametrize(
+        ("log", "markup"),
+        [
+            ("OPENVPN connected", "[orange1]OPENVPN[/orange1] connected"),
+            ("EXECUTION started", "[bold magenta]EXECUTION[/bold magenta] started"),
+            ("CONSENSUS syncing", "[bold cyan]CONSENSUS[/bold cyan] syncing"),
+            ("VALIDATION active", "[bold yellow]VALIDATION[/bold yellow] active"),
+            ("MEV_BOOST connected", "[bold green]MEV_BOOST[/bold green] connected"),
+            ("level=info msg=test", "[green]level=info[/green] msg=test"),
+            ("level=warning msg=test", "[bright_yellow]level=warning[/bright_yellow] msg=test"),
+            ("level=error msg=test", "[bright_red]level=error[/bright_red] msg=test"),
+            ("WARNING disk low", "[bright_yellow]WARNING[/bright_yellow] disk low"),
+            ("WARN [12:00:00.000] a", "[bright_yellow]WARN[/bright_yellow] [12:00:00.000] a"),
+            ("INFO level=info", "[green]INFO[/green] [green]level=info[/green]"),
+            ("some random text", "some random text"),
+        ],
+    )
+    def test_styles_each_keyword(self, log, markup):
+        assert colorize_log(log).markup == markup
 
 
 class TestGetPublicIp:

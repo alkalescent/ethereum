@@ -4,7 +4,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A complete Ethereum validator infrastructure running **Geth** (execution) + **Prysm** (consensus) + **MEV-Boost** on AWS ECS.
+An Ethereum validator node: **Geth** (execution), **Prysm** (consensus), and **MEV-Boost** in one Docker container, on a machine of your own or on AWS ECS.
 
 ## 🏗️ Architecture
 
@@ -20,7 +20,7 @@ graph TB
         end
     end
     
-    subgraph AWS["AWS"]
+    subgraph AWS["AWS (optional)"]
         ECS["ECS (EC2 Mode)"]
         EBS["EBS Volume"]
         Snapshot["EBS Snapshots"]
@@ -77,12 +77,6 @@ Love this tool? Your support means the world! ❤️
 
 ## 📦 Installation
 
-### PyPI (Recommended)
-
-```bash
-uv pip install staker
-```
-
 ### From Source
 
 ```bash
@@ -90,6 +84,14 @@ git clone https://github.com/alkalescent/ethereum.git
 cd ethereum
 make install
 ```
+
+### PyPI
+
+```bash
+uv pip install staker
+```
+
+The package holds only the program that starts the clients. It needs `geth`, `beacon-chain`, `validator`, and `mev-boost` on the `PATH`, which the Docker image has.
 
 ## 📁 Project Structure
 
@@ -107,8 +109,8 @@ src/staker/
 
 - [uv](https://docs.astral.sh/uv/) (Python package manager)
 - Docker
-- AWS CLI (configured with appropriate permissions)
 - Python 3.11+
+- AWS CLI, only for `make deploy`
 
 ## ⚙️ Configuration
 
@@ -116,11 +118,13 @@ src/staker/
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `DEPLOY_ENV` | `dev` (Hoodi testnet) or `prod` (Mainnet) | ✅ |
+| `DEPLOY_ENV` | `dev` is the Hoodi testnet, and any other value is Mainnet. The image sets it (`prod` with `make build`) | ✅ |
 | `ETH_ADDR` | Fee recipient address | ✅ |
 | `AWS` | Set to `true` when running on AWS | ❌ |
 | `DOCKER` | Set to `true` when running in container | ❌ |
-| `VPN` | Set to `true` to enable VPN | ❌ |
+| `VPN` | Set to `true` to connect to a VPN first. Needs `VPN_USER`, `VPN_PASS`, and an image with the VPN's files, as `make build` makes it | ❌ |
+
+`make run` takes `ETH_ADDR` from `config.env`, a file beside the `Makefile` that git ignores, and uses no VPN. To use one, add `VPN_USER` and `VPN_PASS` to the file and start the node with `scripts/run.sh`.
 
 ### Network Ports
 
@@ -135,10 +139,11 @@ src/staker/
 ```bash
 make install   # Install dependencies
 make lint      # Run linting
+make type      # Run type checking
 make format    # Format code
 make test      # Run tests
 make cov       # Run tests with coverage
-make build     # Build Docker image
+make build     # Build Docker image (Mainnet, amd64)
 make run       # Run Docker container
 make kill      # Stop container gracefully
 make deploy    # Deploy to AWS
@@ -165,7 +170,7 @@ The node connects to multiple MEV relays for optimal block building:
 
 **Hoodi**: Flashbots, Aestus, bloXroute, Titan
 
-Relays are automatically tested on startup; unreliable ones are filtered out.
+Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others.
 
 ## 🛑 Validator Halt
 
@@ -179,10 +184,11 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 
 **Wait 26 minutes between the end of the old node and the start of the new version.** The first start of v0.6.1 or later finds the validator's database folder, `~/.eth2validators/db`, empty. The check then takes the last attestations of your own old node for another validator's, and the node halts the validator, unless four epochs have passed since. The same holds for any other start with that folder empty.
 
-1. Build the new version while the old node still runs: `make build`.
-2. Stop the old node: `make kill`.
-3. **Wait 26 minutes** (four epochs).
-4. Start the new version: `make run`.
+1. Check that `versions.env` names no older Geth or Prysm than the old node runs. An older client may not read a newer one's database.
+2. Build the new version while the old node still runs: `make build`.
+3. Stop the old node: `make kill`.
+4. **Wait 26 minutes** (four epochs).
+5. Start the new version: `make run`.
 
 An ordinary restart needs no wait. The database protects the keys from signing twice, and the check skips keys that it shows as active in the last epochs.
 
@@ -198,12 +204,7 @@ On AWS, the node backs its volume up in EBS snapshots:
 
 ## 📊 Version Info
 
-| Component | Version |
-|-----------|---------|
-| Geth | 1.16.7 |
-| Prysm | v7.1.2 |
-| MEV-Boost | 1.10.1 |
-| Base Image | Ubuntu 24.04 |
+`versions.env` names the versions of Geth, Prysm, and MEV-Boost that go into the image, whose base is Ubuntu 24.04.
 
 ## 📄 License
 

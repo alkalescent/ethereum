@@ -52,7 +52,7 @@ RUN make ci && make lint && make cov && touch /tmp/.tests_passed
 # =============================================================================
 FROM base AS deploy
 
-# Install Python dependencies (runtime only for binary downloads)
+# Install the node's Python dependencies
 COPY pyproject.toml uv.lock README.md Makefile ./
 RUN make ci DEPLOY=1
 
