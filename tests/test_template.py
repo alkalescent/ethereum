@@ -26,6 +26,17 @@ def section(key: str) -> list[str]:
     return textwrap.dedent("\n".join(nested)).splitlines()
 
 
+def test_the_stack_holds_one_validator_at_most():
+    # Two validators that sign with the same keys get slashed
+    assert {"Default: 0", "MaxValue: 1"} <= set(section("DesiredCapacity:"))
+    assert "  MaxSize: 1" in section("AutoScalingGroup:")
+    # The old task stops before the new one starts
+    assert section("DeploymentConfiguration:") == [
+        "MaximumPercent: 100",
+        "MinimumHealthyPercent: 0",
+    ]
+
+
 def test_the_validator_database_is_on_the_volume():
     # Prysm's validator keeps its database in ~/.eth2, and the image's home is /root
     mount = ["- ContainerPath: /root/.eth2", "  ReadOnly: false", "  SourceVolume: ValidatorDB"]
