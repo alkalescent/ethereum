@@ -42,6 +42,15 @@ def docker_args(script: str, tmp_path: Path, **env: str) -> list[str]:
     return result.stdout.splitlines()
 
 
+def test_build_uses_the_newest_base_image(tmp_path):
+    """CI does too, since a runner starts without one."""
+    versions = ["GETH_VERSION", "GETH_COMMIT", "PRYSM_VERSION", "MEVBOOST_VERSION"]
+
+    args = docker_args("build.sh", tmp_path, **dict.fromkeys(versions, "1"))
+
+    assert args[:2] == ["build", "--pull"]
+
+
 def test_run_keeps_the_validator_database(tmp_path):
     args = docker_args("run.sh", tmp_path, ETH_ADDR="0x0", VPN_USER="", VPN_PASS="", VPN="false")
 
