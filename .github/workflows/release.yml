@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# One release at a time, in the order of the merges. Side by side, two runs can
+# take the same version, or an older commit a newer one.
+concurrency:
+  group: release
+  queue: max
+
 jobs:
   test:
     name: Test
