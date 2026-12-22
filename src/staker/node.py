@@ -129,6 +129,7 @@ class Node:
         self.env = env
         self.snapshot = snapshot
         self.booster = booster or Booster()
+        self.network = "hoodi" if DEV else "mainnet"
 
         on_mac = platform == "darwin"
         prefix = env.get_data_prefix() if DOCKER else home_dir
@@ -195,12 +196,8 @@ class Node:
             "--http.api",
             "eth,net",
             "--state.scheme=path",
+            f"--{self.network}",
         ]
-
-        if DEV:
-            args.append("--hoodi")
-        else:
-            args.append("--mainnet")
 
         if DOCKER:
             args.append(f"--datadir={self.geth_data_dir}")
@@ -222,6 +219,7 @@ class Node:
             "--http-mev-relay=http://localhost:18550",
             "--enable-backfill",
             "--enable-proposer-preprocessing",
+            f"--{self.network}",
             # experimental:
             # "--enable-state-diff", # do NOT enable, db corrupted after restart
             # disable these while debugging
@@ -233,18 +231,14 @@ class Node:
             # "--enable-historical-state-representation",
         ]
 
-        # Network-specific configuration
-        network = "hoodi" if DEV else "mainnet"
-        args.append(f"--{network}")
-
         # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
-        checkpoint_url = get_checkpoint_url(network)
+        checkpoint_url = get_checkpoint_url(self.network)
         args.append(f"--checkpoint-sync-url={checkpoint_url}")
         args.append(f"--genesis-beacon-api-url={checkpoint_url}")
 
         # Try to fetch weak subjectivity checkpoint, but don't fail if unavailable
         try:
-            checkpoint = get_checkpoint(network)
+            checkpoint = get_checkpoint(self.network)
             args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
         except Exception as e:
             warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
@@ -269,13 +263,8 @@ class Node:
             f"--wallet-dir={self.prysm_wallet_dir}",
             f"--suggested-fee-recipient={ETH_ADDR}",
             f"--wallet-password-file={self.prysm_wallet_dir}/password.txt",
+            f"--{self.network}",
         ]
-
-        if DEV:
-            args.append("--hoodi")
-        else:
-            args.append("--mainnet")
-
         cmd = ["validator"] + args
         return self._run_cmd(cmd)
 
@@ -285,13 +274,7 @@ class Node:
         Returns:
             The mev-boost process handle.
         """
-        args = ["-relay-check"]
-        if DEV:
-            args.append("-hoodi")
-        else:
-            args.append("-mainnet")
-
-        args += ["-relays", ",".join(self.relays)]
+        args = ["-relay-check", f"-{self.network}", "-relays", ",".join(self.relays)]
         cmd = ["mev-boost"] + args
         return self._run_cmd(cmd)
 
