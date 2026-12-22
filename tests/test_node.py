@@ -368,11 +368,11 @@ class TestNodeValidatorRestart:
         assert node._restart_stuck_validator(logs) is False
         assert node.runner_failed_at is None
 
-    def test_restart_replaces_only_the_validator_in_place(self, node, mocker, clock):
+    def test_restart_replaces_only_the_validator(self, node, mocker, clock):
         self._running(node)
-        processes, streams = node.processes, node.streams
-        old_processes, old_streams = list(processes), list(streams)
-        old = processes[2]["process"]
+        processes, streams = list(node.processes), list(node.streams)
+        old = processes.pop(2)["process"]
+        streams.pop(2)
         old.poll.return_value = 0
         new = MagicMock(pid=5, stdout=ended_output(b"new validator\n"))
         mocker.patch.object(node, "_validation", return_value=new)
@@ -381,15 +381,11 @@ class TestNodeValidatorRestart:
         node._restart_validator()
 
         old.send_signal.assert_called_once_with(signal.SIGINT)
-        assert node.processes is processes
-        assert node.streams is streams
-        assert processes[2] == {"process": new, "prefix": "(( _VALIDATION ))"}
-        assert isinstance(streams[2], PrefixedStream)
-        assert streams[2].prefix == "(( _VALIDATION ))"
-        assert list(streams[2].read_lines()) == [b"new validator"]
-        for i in (0, 1, 3):
-            assert processes[i] is old_processes[i]
-            assert streams[i] is old_streams[i]
+        assert node.processes == [*processes, {"process": new, "prefix": "(( _VALIDATION ))"}]
+        *others, output = node.streams
+        assert others == streams
+        assert output.prefix == "(( _VALIDATION ))"
+        assert list(output.read_lines()) == [b"new validator"]
         assert node.runner_failed_at is None
 
     def test_restart_kills_a_validator_that_outlasts_kill_time(self, node, mocker, clock):
@@ -437,7 +433,7 @@ class TestNodeValidatorRestart:
         node._restart_validator()
 
         mock_kill.assert_not_called()
-        assert node.processes[2]["process"] is new
+        assert node.processes[-1]["process"] is new
 
     def test_start_clears_a_recorded_failure(self, node, mocker):
         mocker.patch("staker.node.VPN", False)

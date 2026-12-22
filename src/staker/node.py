@@ -529,9 +529,7 @@ class Node:
         """Stop the validator, and start a new one unless it is halted.
 
         The other processes keep running. Sends SIGINT, waits for KILL_TIME, then sends
-        SIGKILL if needed. The new process and its stream take the old ones' places in
-        self.processes and self.streams, the lists the run loop reads. A halted
-        validator only leaves them, and one that outlasts SIGKILL stays in them.
+        SIGKILL if needed. A validator that outlasts it stays in self.processes.
         """
         index = next(
             i for i, meta in enumerate(self.processes) if meta["prefix"] == VALIDATION_PREFIX
@@ -550,15 +548,9 @@ class Node:
             self.runner_failed_at = monotonic()
             return
         self.runner_failed_at = None
-        if self._is_halted():
-            del self.processes[index], self.streams[index]
-            return
-
-        new = self._validation()
-        stdout = new.stdout
-        assert stdout is not None
-        self.processes[index] = {"process": new, "prefix": VALIDATION_PREFIX}
-        self.streams[index] = PrefixedStream(stdout, VALIDATION_PREFIX)
+        del self.processes[index], self.streams[index]
+        if not self._is_halted():
+            self._add_process(self._validation(), VALIDATION_PREFIX)
 
     def _all_processes_are_dead(self, processes: list[ProcessMeta]) -> bool:
         """Check if all processes have terminated.
