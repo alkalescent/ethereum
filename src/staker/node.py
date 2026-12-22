@@ -546,7 +546,7 @@ class Node:
         The other processes keep running. Sends SIGINT, waits for KILL_TIME, then sends
         SIGKILL if needed. The new process and its stream take the old ones' places in
         self.processes and self.streams, the lists the run loop reads. A halted
-        validator only leaves them.
+        validator only leaves them, and one that outlasts SIGKILL stays in them.
         """
         index = next(
             i for i, meta in enumerate(self.processes) if meta["prefix"] == VALIDATION_PREFIX
@@ -564,6 +564,12 @@ class Node:
                 sleep(1)
             if process.poll() is not None:
                 break
+        else:
+            # A stuck disk can keep a killed process alive. Draining its output would wait
+            # for its end, and a new validator beside it could sign the same duties.
+            print("The validator is still running after SIGKILL, trying again later...")
+            self.runner_failed_at = time()
+            return
         self._squeeze_logs([old])
         self.runner_failed_at = None
         if self.validator_halted:

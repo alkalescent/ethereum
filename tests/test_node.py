@@ -373,6 +373,21 @@ class TestNodeValidatorRestart:
         assert mock_kill.call_args_list == [call(3, signal.SIGINT), call(3, signal.SIGKILL)]
         assert clock.now == 1000.0 + KILL_TIME
 
+    def test_restart_waits_again_for_a_validator_that_outlasts_sigkill(self, node, mocker, clock):
+        """It gets no successor beside it, and the node doesn't hang on its output."""
+        self._running(node)
+        processes = list(node.processes)
+        mocker.patch("staker.node.os.kill")
+        squeeze = mocker.patch.object(node, "_squeeze_logs")
+        start = mocker.patch.object(node, "_validation", return_value=MagicMock())
+
+        node._restart_validator()
+
+        start.assert_not_called()
+        squeeze.assert_not_called()
+        assert node.processes == processes
+        assert node.runner_failed_at == clock.now == 1000.0 + 2 * KILL_TIME
+
     def test_restart_goes_on_when_the_validator_already_exited(self, node, mocker, clock):
         self._running(node)
         node.processes[2]["process"].poll.return_value = 1
