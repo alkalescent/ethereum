@@ -11,7 +11,8 @@ permissions:
 # Renovate's pull requests come from renovate/ branches of this repository, so
 # their runs get its tokens, and they run the code that an update brings. The
 # jobs whose token can write skip them: the QR push, and the TestPyPI upload with
-# its comment. A skipped job counts as passed.
+# its comment. They skip a fork's pull requests too, whose token can do neither.
+# A skipped job counts as passed.
 jobs:
   test:
     name: Test
@@ -20,7 +21,7 @@ jobs:
   qr:
     name: QR Codes
     needs: test
-    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Needed to push QR code updates
@@ -57,7 +58,7 @@ jobs:
   version:
     name: Version Preview
     needs: test
-    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
