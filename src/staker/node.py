@@ -219,7 +219,6 @@ class Node:
             "--http-mev-relay=http://localhost:18550",
             "--enable-backfill",
             "--enable-proposer-preprocessing",
-            f"--{self.network}",
             # experimental:
             # "--enable-state-diff", # do NOT enable, db corrupted after restart
             # disable these while debugging
@@ -230,6 +229,7 @@ class Node:
             # DEPRECATED
             # "--enable-historical-state-representation",
         ]
+        args.append(f"--{self.network}")
 
         # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
         checkpoint_url = get_checkpoint_url(self.network)
