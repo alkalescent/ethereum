@@ -95,9 +95,10 @@ jobs:
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
     
     - name: Inject version from tag
+      env:
+        NEW_TAG: ${{ needs.version.outputs.new_version }}
       run: |
-        PYPI_VERSION="${{ needs.version.outputs.new_version }}"
-        PYPI_VERSION="${PYPI_VERSION#v}"  # Strip 'v' prefix
+        PYPI_VERSION="${NEW_TAG#v}"  # Strip 'v' prefix
         sed -i "s/^version = .*/version = \"$PYPI_VERSION\"/" pyproject.toml
         echo "PyPI version: $PYPI_VERSION"
         grep "^version" pyproject.toml
