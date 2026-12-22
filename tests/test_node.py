@@ -4,6 +4,7 @@ import errno
 import os
 import select
 import signal
+import subprocess
 import sys
 from itertools import chain
 from types import SimpleNamespace
@@ -106,26 +107,18 @@ class TestNodeProcesses:
 
         assert result == mock_popen
 
-    def test_signal_processes_sends_signal(self, node, mocker):
-        mock_process = MagicMock()
-        mock_process.pid = 12345
-        node.processes = [{"process": mock_process}]
-
+    def test_signal_processes_signals_only_running_ones(self, node, mocker):
+        """A process that has ended gives its ID back, and another one can get it."""
+        ended = subprocess.Popen([sys.executable, "-c", ""])
+        ended.wait()
+        running = MagicMock()
+        node.processes = [{"process": ended}, {"process": running}]
         mock_kill = mocker.patch("os.kill")
 
         node._signal_processes(signal.SIGINT, "Testing")
 
-        mock_kill.assert_called_once_with(12345, signal.SIGINT)
-
-    def test_signal_processes_handles_exception(self, node, mocker):
-        mock_process = MagicMock()
-        mock_process.pid = 12345
-        node.processes = [{"process": mock_process}]
-
-        mocker.patch("os.kill", side_effect=ProcessLookupError())
-
-        # Should not raise
-        node._signal_processes(signal.SIGINT, "Testing")
+        mock_kill.assert_not_called()
+        running.send_signal.assert_called_once_with(signal.SIGINT)
 
     def test_interrupt_sends_sigint(self, node, mocker):
         mock_signal = mocker.patch.object(node, "_signal_processes")
@@ -376,7 +369,6 @@ class TestNodeValidatorRestart:
         old_processes, old_streams = list(processes), list(streams)
         old = processes[2]["process"]
         old.poll.return_value = 0
-        mock_kill = mocker.patch("staker.node.os.kill")
         squeeze = mocker.patch.object(node, "_squeeze_logs")
         new = MagicMock(pid=5)
         new.stdout.readline.return_value = b"new validator\n"
@@ -385,7 +377,7 @@ class TestNodeValidatorRestart:
 
         node._restart_validator()
 
-        mock_kill.assert_called_once_with(3, signal.SIGINT)
+        old.send_signal.assert_called_once_with(signal.SIGINT)
         squeeze.assert_called_once_with([old_processes[2]])
         assert node.processes is processes
         assert node.streams is streams
@@ -402,24 +394,23 @@ class TestNodeValidatorRestart:
         self._running(node)
         old = node.processes[2]["process"]
 
-        def kill(pid, sig):
+        def end(sig):
             if sig == signal.SIGKILL:
                 old.poll.return_value = -9
 
-        mock_kill = mocker.patch("staker.node.os.kill", side_effect=kill)
+        old.send_signal.side_effect = end
         mocker.patch.object(node, "_squeeze_logs")
         mocker.patch.object(node, "_validation", return_value=MagicMock())
 
         node._restart_validator()
 
-        assert mock_kill.call_args_list == [call(3, signal.SIGINT), call(3, signal.SIGKILL)]
+        assert old.send_signal.call_args_list == [call(signal.SIGINT), call(signal.SIGKILL)]
         assert clock.now == 1000.0 + KILL_TIME
 
     def test_restart_waits_again_for_a_validator_that_outlasts_sigkill(self, node, mocker, clock):
         """It gets no successor beside it, and the node doesn't hang on its output."""
         self._running(node)
         processes = list(node.processes)
-        mocker.patch("staker.node.os.kill")
         squeeze = mocker.patch.object(node, "_squeeze_logs")
         start = mocker.patch.object(node, "_validation", return_value=MagicMock())
 
@@ -432,17 +423,16 @@ class TestNodeValidatorRestart:
 
     def test_restart_goes_on_when_the_validator_already_exited(self, node, mocker, clock):
         self._running(node)
-        node.processes[2]["process"].poll.return_value = 1
-        mock_kill = mocker.patch("staker.node.os.kill", side_effect=ProcessLookupError)
-        mock_log = mocker.patch("staker.node.logging.exception")
-        mocker.patch.object(node, "_squeeze_logs")
+        ended = subprocess.Popen([sys.executable, "-c", ""], stdout=subprocess.PIPE)
+        ended.wait()
+        node.processes[2]["process"] = ended
+        mock_kill = mocker.patch("os.kill")
         new = MagicMock()
         mocker.patch.object(node, "_validation", return_value=new)
 
         node._restart_validator()
 
-        mock_kill.assert_called_once_with(3, signal.SIGINT)
-        mock_log.assert_called_once()
+        mock_kill.assert_not_called()
         assert node.processes[2]["process"] is new
 
     def test_start_clears_a_recorded_failure(self, node, mocker):
@@ -538,10 +528,7 @@ class TestNodeValidatorRestart:
         self._running(node)
         others = [node.processes[i] for i in (0, 1, 3)]
         validator = node.processes[2]["process"]
-        kills = mocker.patch(
-            "staker.node.os.kill",
-            side_effect=lambda *_: setattr(validator.poll, "return_value", 0),
-        )
+        validator.send_signal.side_effect = lambda _: setattr(validator.poll, "return_value", 0)
         validator.stdout.readline.return_value = b""
 
         def batches():
@@ -553,7 +540,7 @@ class TestNodeValidatorRestart:
         self._run(node, mocker, batches())
 
         clients.validation.assert_not_called()
-        kills.assert_called_once_with(3, signal.SIGINT)
+        validator.send_signal.assert_called_once_with(signal.SIGINT)
         assert node.processes == others
         assert [stream.prefix for stream in node.streams] == [meta["prefix"] for meta in others]
 
@@ -602,7 +589,6 @@ class TestNodeValidatorRestart:
         validator.poll.return_value = 0
         line = self.DOPPELGANGER.removeprefix("(( _VALIDATION )) ").encode()
         validator.stdout.readline.side_effect = [line, b""]
-        mocker.patch("staker.node.os.kill")
         start = mocker.patch.object(node, "_validation")
 
         node._restart_validator()
@@ -896,7 +882,6 @@ class TestNodeVPNWait:
         mocker.patch("staker.node.get_public_ip", side_effect=mock_get_ip)
         mocker.patch.object(node, "_vpn", side_effect=mock_vpn)
         mocker.patch("staker.node.sleep")
-        mock_kill = mocker.patch("os.kill")
         mocker.patch("staker.node.VPN_TIMEOUT", 0)  # Immediate timeout
         mocker.patch("os.path.exists", return_value=True)
         mock_unlink = mocker.patch("os.unlink")
@@ -904,7 +889,7 @@ class TestNodeVPNWait:
         processes = node._wait_for_vpn()
 
         assert len(processes) == 1
-        mock_kill.assert_called()
+        mock_proc1.kill.assert_called_once()
         # Verify credentials were cleaned up
         mock_unlink.assert_called()
 

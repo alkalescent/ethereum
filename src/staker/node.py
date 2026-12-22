@@ -339,7 +339,7 @@ class Node:
 
             if start_ip == get_public_ip():
                 print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
-                os.kill(vpn_process.pid, signal.SIGKILL)
+                vpn_process.kill()
                 processes.pop()
                 self._cleanup_creds(creds_path)
             else:
@@ -387,7 +387,7 @@ class Node:
         return processes, streams
 
     def _signal_processes(self, sig: signal.Signals, prefix: str, *, hard: bool = True) -> None:
-        """Send a signal to all managed processes.
+        """Send a signal to all managed processes that still run.
 
         Args:
             sig: The signal to send.
@@ -397,10 +397,7 @@ class Node:
         if hard or not self.kill_in_progress:
             print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
             for meta in self.processes:
-                try:
-                    os.kill(meta["process"].pid, sig)
-                except OSError as e:
-                    logging.exception(e)
+                meta["process"].send_signal(sig)
 
     def _interrupt(self, **kwargs) -> None:
         """Send SIGINT to all processes."""
@@ -573,10 +570,7 @@ class Node:
         process = old["process"]
         print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
-            try:
-                os.kill(process.pid, sig)
-            except OSError as e:
-                logging.exception(e)
+            process.send_signal(sig)
             start = time()
             while process.poll() is None and time() - start < KILL_TIME:
                 sleep(1)
