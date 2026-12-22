@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from staker.node import DOPPELGANGER_FAILURE, RUNNER_FAILURE
+
 ROOT = Path(__file__).parents[1]
 
 # The image's test stage has neither the scripts nor the Dockerfile
@@ -91,6 +93,15 @@ class TestVerify:
     def test_refuses_a_revoked_key(self, tmp_path):
         """gpgv still calls the signature valid, and ends with 0."""
         assert verify(tmp_path, key=REVOKED_KEY).returncode != 0
+
+
+def test_the_image_checks_the_messages_that_the_node_reads():
+    """A validator that words them in another way would sit idle, and never be halted."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+
+    [messages] = re.findall(r"for MESSAGE in (.+?); do", dockerfile)
+    assert RUNNER_FAILURE in messages
+    assert DOPPELGANGER_FAILURE in messages
 
 
 def test_the_image_checks_every_client():
