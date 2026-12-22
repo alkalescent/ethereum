@@ -172,10 +172,13 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 
 ## 💾 Backup Strategy
 
-- Snapshots created every 30 days
-- Maximum 3 snapshots retained (90 days)
-- Automatic launch template updates with latest snapshot
-- Graceful shutdown triggers snapshot on instance draining
+On AWS, the node backs its volume up in EBS snapshots:
+
+- It makes one every 30 days, and one more when the instance drains.
+- It deletes those older than 60 days, except the newest, the newest completed one, any that is still pending, and the ones that the SSM parameter, the launch template, or the running instance names.
+- It points the launch template at the latest one, so a new instance restores from it.
+
+`make run` makes no backups.
 
 ## 📊 Version Info
 

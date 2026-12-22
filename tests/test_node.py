@@ -665,6 +665,18 @@ class TestNodeGracefulShutdown:
 
         node.snapshot.force_create.assert_called_once()
 
+    def test_stop_skips_the_snapshot_of_a_stale_instance(self, node, mocker):
+        node.terminating = True
+        mocker.patch.object(node, "_handle_gracefully")
+        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
+        mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
+        force_create = mocker.patch.object(node.snapshot, "force_create")
+
+        with pytest.raises(SystemExit):
+            node.stop()
+
+        force_create.assert_not_called()
+
     def test_stop_skips_snapshot_if_not_draining(self, node, mocker):
         """Test draining logic skip."""
         mocker.patch.object(node, "_handle_gracefully")
@@ -728,6 +740,20 @@ class TestNodeRun:
             node.run()
 
         mock_update.assert_called_once()
+
+    def test_a_stale_instance_terminates_and_starts_no_client(self, node, mocker):
+        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
+        mocker.patch.object(node.snapshot, "update", return_value=True)
+        terminate = mocker.patch.object(node.snapshot, "terminate")
+        # Stands for the shutdown's SIGTERM, which ends the wait
+        mocker.patch("staker.node.sleep", side_effect=KeyboardInterrupt)
+        start = mocker.patch.object(node, "_start", side_effect=KeyboardInterrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        terminate.assert_called_once()
+        start.assert_not_called()
 
     def test_run_pauses_for_old_snapshot(self, node, mocker):
         """Test run loop pauses when backup is old."""
@@ -895,6 +921,14 @@ class TestNodeClientProcesses:
 
         call_args = mock_run.call_args[0][0]
         assert "--enable-doppelganger" in call_args
+
+    def test_validation_leaves_database_path_to_prysm(self, node, mocker):
+        """A --datadir away from the database Prysm uses today would start it empty."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._validation()
+
+        call_args = mock_run.call_args[0][0]
+        assert not any(arg.startswith("--datadir") for arg in call_args)
 
     def test_mev_includes_relays(self, node, mocker):
         node.relays = ["http://relay1", "http://relay2"]

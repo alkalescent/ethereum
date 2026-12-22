@@ -104,15 +104,6 @@ Resources:
                 - ecs-tasks.amazonaws.com
             Action:
               - 'sts:AssumeRole'
-      Policies: 
-        - PolicyName: WriteLogs
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: 
-                  - 'logs:CreateLogGroup'
-                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${DeployEnv}_eth_staker:*"
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
       RoleName: !Sub "${DeployEnv}StakingExecutionRole"
@@ -208,6 +199,13 @@ Resources:
                   - 'ssm:GetParameter'
                 Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${DeployEnv}_staking_snapshot'
       RoleName: !Sub "${DeployEnv}StakingTaskRole"
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      # No LogGroupName: a group kept from a deleted stack would stop a new one that uses it
+      RetentionInDays: 30
   TaskDefinition:
     DependsOn: TaskRole
     Type: AWS::ECS::TaskDefinition
@@ -229,14 +227,18 @@ Resources:
             - ContainerPath: /mnt/ebs
               ReadOnly: false
               SourceVolume: EBSVol
+            # The validator's database, which keeps the keys from signing twice, is in Prysm's
+            # default ~/.eth2. Without this mount every task starts with an empty one.
+            - ContainerPath: /root/.eth2
+              ReadOnly: false
+              SourceVolume: ValidatorDB
           Interactive: true
           PseudoTerminal: true
           LogConfiguration:
             LogDriver: awslogs
             Options:
-              awslogs-group: !Sub "/ecs/${DeployEnv}_eth_staker"
+              awslogs-group: !Ref LogGroup
               awslogs-region: !Ref AWS::Region
-              awslogs-create-group: true
       # https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html#task_size
       # Cpu: 2048 # 2vCPUs
       # 30/32 GB for prod, 14/16 GB for dev
@@ -254,6 +256,9 @@ Resources:
         - Host: 
             SourcePath: /mnt/ebs
           Name: EBSVol
+        - Host:
+            SourcePath: /mnt/ebs/validator-db
+          Name: ValidatorDB
   SecurityGroup:
       Type: AWS::EC2::SecurityGroup
       Properties:
@@ -319,7 +324,8 @@ Resources:
             Field: instanceId
         SchedulingStrategy: REPLICA
         ServiceName: !Sub "${DeployEnv}_staking_service"
-        TaskDefinition: !Sub "${DeployEnv}_eth_staker"
+        # The exact revision, so a stack update rolls the service onto a changed definition
+        TaskDefinition: !Ref TaskDefinition
   AutoScalingGroup:
     DependsOn: 
       # Is the ECSCluster dep needed?
@@ -428,6 +434,16 @@ Resources:
                 echo "Snapshot EBS volume loaded."
             fi
             mount -o nouuid /dev/sdx /mnt/ebs
+            # Mount the volume again after a host reboot. Docker starts after it, and fails
+            # to start if it can't be mounted, so no task runs on the root disk's /mnt/ebs.
+            EBS_UUID=$(blkid -s UUID -o value /dev/sdx)
+            if [ -n "$EBS_UUID" ]; then
+                echo "UUID=$EBS_UUID /mnt/ebs xfs defaults,nofail,nouuid,x-systemd.before=docker.service,x-systemd.required-by=docker.service 0 2" >> /etc/fstab
+            else
+                echo "No filesystem UUID on /dev/sdx, so /mnt/ebs is not in /etc/fstab."
+            fi
+            # Host side of the ValidatorDB mount
+            mkdir -p /mnt/ebs/validator-db
             
             # Write volume id to volume
             awk -F' '  '{print $NF}' <<< $(/sbin/ebsnvme-id /dev/sdx -v) > /mnt/ebs/VOLUME_ID

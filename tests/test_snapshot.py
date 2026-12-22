@@ -127,6 +127,17 @@ class TestSnapshot:
         assert result is not None
         assert result["SnapshotId"] == "new"
 
+    def test_find_most_recent_skips_failed(self, mock_boto3):
+        """A failed snapshot can't be restored from, so update() and run() skip it."""
+        snapshot = Snapshot()
+        snaps = [
+            {"SnapshotId": "good", "StartTime": datetime.now(UTC) - timedelta(days=31)},
+            {"SnapshotId": "failed", "StartTime": datetime.now(UTC), "State": "error"},
+        ]
+        result = snapshot._find_most_recent(snaps)
+        assert result is not None
+        assert result["SnapshotId"] == "good"
+
     def test_put_param(self, mock_boto3, mocker):
         mock_ssm = MagicMock()
         mocker.patch("staker.snapshot.boto3.client", return_value=mock_ssm)
@@ -168,9 +179,10 @@ class TestSnapshot:
             "SnapshotId": "snap-old",
             "StartTime": datetime.now(UTC) - timedelta(days=100),
         }
+        new_snap = {"SnapshotId": "snap-new", "StartTime": datetime.now(UTC)}
         exceptions = set()
 
-        snapshot._purge([old_snap], exceptions)
+        snapshot._purge([old_snap, new_snap], exceptions)
 
         mock_ec2.delete_snapshot.assert_called_once_with(SnapshotId="snap-old")
 
@@ -184,9 +196,10 @@ class TestSnapshot:
             "SnapshotId": "snap-protected",
             "StartTime": datetime.now(UTC) - timedelta(days=100),
         }
+        new_snap = {"SnapshotId": "snap-new", "StartTime": datetime.now(UTC)}
         exceptions = {"snap-protected"}
 
-        snapshot._purge([old_snap], exceptions)
+        snapshot._purge([old_snap, new_snap], exceptions)
 
         mock_ec2.delete_snapshot.assert_not_called()
 
@@ -372,23 +385,18 @@ class TestSnapshot:
         snapshot = Snapshot()
         mocker.patch.object(snapshot, "_get_param", return_value="snap-param")
         mocker.patch.object(snapshot, "_get_curr_snapshot_id", return_value="snap-current")
+        mocker.patch.object(snapshot, "_get_template_snapshot_id", return_value="snap-template")
 
-        exceptions = snapshot._get_exceptions()
-
-        assert "snap-param" in exceptions
-        assert "snap-current" in exceptions
-        assert len(exceptions) == 2
+        assert snapshot._get_exceptions() == {"snap-param", "snap-current", "snap-template"}
 
     def test_get_exceptions_filters_none(self, mock_boto3, mocker):
         """Test _get_exceptions filters out None values."""
         snapshot = Snapshot()
         mocker.patch.object(snapshot, "_get_param", return_value=None)
         mocker.patch.object(snapshot, "_get_curr_snapshot_id", return_value="snap-current")
+        mocker.patch.object(snapshot, "_get_template_snapshot_id", return_value=None)
 
-        exceptions = snapshot._get_exceptions()
-
-        assert None not in exceptions
-        assert len(exceptions) == 1
+        assert snapshot._get_exceptions() == {"snap-current"}
 
     def test_get_curr_snapshot_id_returns_id(self, mock_boto3, mocker):
         """Test _get_curr_snapshot_id extracts snapshot ID."""

@@ -168,8 +168,11 @@ class Snapshot(SnapshotManager):
         Returns:
             The new snapshot if created, None otherwise.
         """
+        # A failed snapshot doesn't count, so the next backup() tries again
         all_snapshots_are_old = all(
-            self.is_older_than(snapshot, SNAPSHOT_DAYS) for snapshot in curr_snapshots
+            self.is_older_than(snapshot, SNAPSHOT_DAYS)
+            for snapshot in curr_snapshots
+            if not self._is_failed(snapshot)
         )
         if all_snapshots_are_old:
             snapshot = self.force_create()
@@ -202,38 +205,93 @@ class Snapshot(SnapshotManager):
         )["Snapshots"]
         return snapshots
 
-    def _get_exceptions(self) -> set[str]:
-        """Get snapshot IDs that should not be purged."""
+    def _get_exceptions(self) -> set[str] | None:
+        """Get snapshot IDs that should not be purged.
+
+        Returns:
+            The IDs that SSM, the instance, and the launch template's $Latest version
+            name, or None when $Latest can't be read, so that nothing is purged.
+        """
         try:
             curr_snapshot_id = self._get_curr_snapshot_id()
         except ClientError as e:
             logging.exception(e)
             curr_snapshot_id = None
-        exceptions = {exception for exception in [self._get_param(), curr_snapshot_id] if exception}
-        return exceptions
+        try:
+            template_snapshot_id = self._get_template_snapshot_id()
+        except Exception as e:  # a ClientError, or botocore's connection errors and timeouts
+            logging.exception(e)
+            return None
+        snapshot_ids = [self._get_param(), curr_snapshot_id, template_snapshot_id]
+        return {snapshot_id for snapshot_id in snapshot_ids if snapshot_id}
+
+    def _get_template_snapshot_id(self) -> str | None:
+        """Get the snapshot that the launch template's $Latest version restores from.
+
+        update() moves $Latest only when the node starts or drains, so a node that runs
+        longer than MAX_SNAPSHOT_DAYS would otherwise purge the snapshot that a
+        replacement instance needs.
+
+        Returns:
+            The snapshot ID, or None for a template without one.
+        """
+        launch_template = self.ec2.describe_launch_template_versions(
+            LaunchTemplateName=f"{DEPLOY_ENV}_launch_template",
+            Versions=["$Latest"],
+        )["LaunchTemplateVersions"][0]
+        return self._get_volume_snapshot_id(launch_template)
+
+    @staticmethod
+    def _get_volume_snapshot_id(launch_template: dict[str, Any]) -> str | None:
+        """Get the snapshot that a launch template restores the data volume from."""
+        for device in launch_template["LaunchTemplateData"]["BlockDeviceMappings"]:
+            if device["DeviceName"] == "/dev/sdx":
+                return device["Ebs"].get("SnapshotId")
+        return None
 
     def _get_snapshot_time(self, snapshot: dict[str, Any]) -> datetime:
         """Extract creation time from a snapshot."""
         return snapshot["StartTime"].replace(tzinfo=None)
 
-    def _find_most_recent(self, curr_snapshots: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Find the most recently created snapshot."""
-        if not curr_snapshots:
-            return None
-        return max(curr_snapshots, key=self._get_snapshot_time)
+    @staticmethod
+    def _get_state(snapshot: dict[str, Any]) -> str:
+        """A snapshot's state; one without a State key counts as completed."""
+        return snapshot.get("State", "completed")
 
-    def _purge(self, curr_snapshots: list[dict[str, Any]], exceptions: set[str]) -> None:
-        """Delete old snapshots that are not protected.
+    def _is_failed(self, snapshot: dict[str, Any]) -> bool:
+        """Whether a snapshot is in the error state, so nothing can restore from it."""
+        return self._get_state(snapshot) == "error"
+
+    def _find_newest(self, snapshots: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Find the snapshot with the latest start time, in any state."""
+        return max(snapshots, key=self._get_snapshot_time, default=None)
+
+    def _find_most_recent(self, curr_snapshots: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """Find the most recently created snapshot that hasn't failed."""
+        return self._find_newest([s for s in curr_snapshots if not self._is_failed(s)])
+
+    def _purge(self, curr_snapshots: list[dict[str, Any]], exceptions: set[str] | None) -> None:
+        """Delete snapshots older than MAX_SNAPSHOT_DAYS that nothing needs.
+
+        Keeps the exceptions, the newest snapshot, the newest completed one, and every
+        pending one, so a new snapshot that is still pending or has failed never leaves
+        the node without a completed one.
 
         Args:
             curr_snapshots: List of current snapshots.
-            exceptions: Set of snapshot IDs to keep.
+            exceptions: Set of snapshot IDs to keep, or None to purge nothing.
         """
+        if exceptions is None:
+            return
+        completed = [s for s in curr_snapshots if self._get_state(s) == "completed"]
+        newest = [self._find_newest(curr_snapshots), self._find_newest(completed)]
+        keep = exceptions | {snapshot["SnapshotId"] for snapshot in newest if snapshot}
         purgeable = [
             snapshot
             for snapshot in curr_snapshots
             if self.is_older_than(snapshot, MAX_SNAPSHOT_DAYS)
-            and snapshot["SnapshotId"] not in exceptions
+            and snapshot["SnapshotId"] not in keep
+            and self._get_state(snapshot) != "pending"
         ]
 
         for snapshot in purgeable:
@@ -270,9 +328,7 @@ class Snapshot(SnapshotManager):
         """
         if AWS:
             launch_template = self.ec2.get_launch_template_data(InstanceId=self.instance_id)
-            for device in launch_template["LaunchTemplateData"]["BlockDeviceMappings"]:
-                if device["DeviceName"] == "/dev/sdx":
-                    return device["Ebs"].get("SnapshotId")
+            return self._get_volume_snapshot_id(launch_template)
         return None
 
     def _is_behind(self, snapshot: dict[str, Any]) -> bool:

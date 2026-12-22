@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-DEPLOY = Path(__file__).parents[1] / ".github" / "workflows" / "deploy.yml"
+ROOT = Path(__file__).parents[1]
+DEPLOY = ROOT / ".github" / "workflows" / "deploy.yml"
 BY_HAND = "if: github.event_name == 'workflow_dispatch'"
 
 # The image's test stage has no workflows folder
@@ -47,3 +48,5 @@ def test_the_logs_hide_the_account_id():
 
 def test_a_deploy_runs_no_node():
     assert re.findall(r"DesiredCapacity=(\S*)", DEPLOY.read_text()) == ["0"]
+    # The script passes the file's parameters on, so it must not add a count of its own
+    assert "DesiredCapacity" not in (ROOT / "scripts" / "deploy.sh").read_text()

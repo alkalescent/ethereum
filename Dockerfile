@@ -56,38 +56,60 @@ FROM base AS deploy
 COPY pyproject.toml uv.lock README.md Makefile ./
 RUN make ci DEPLOY=1
 
+# Checks a client against its publisher's signature
+COPY scripts/verify.sh /usr/local/bin/verify
+
 # Download geth (execution) - single layer to avoid orphaned archives
+# GETH_SIGNER is the Linux Builder key on https://geth.ethereum.org/downloads
 ARG GETH_VERSION
 ARG GETH_COMMIT
+ARG GETH_SIGNER="FDE5A1A044FA13D2F7ADA019A61A13569BA28146"
 ENV PLATFORM_ARCH="linux-${ARCH}"
 ENV GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-${GETH_COMMIT}"
-RUN mkdir -p "${EXEC_DIR}" && \
+RUN GETH_URL="https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
+    mkdir -p "${EXEC_DIR}" && \
     cd "${EXEC_DIR}" && \
-    curl -fLO "https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
+    curl -fLO "${GETH_URL}" && \
+    curl -fLo "${GETH_ARCHIVE}.tar.gz.sig" "${GETH_URL}.asc" && \
+    verify "${GETH_SIGNER}" "${GETH_ARCHIVE}.tar.gz" && \
     tar -xvzf "${GETH_ARCHIVE}.tar.gz" && \
     mv "${GETH_ARCHIVE}/geth" . && \
-    rm -rf "${GETH_ARCHIVE}" "${GETH_ARCHIVE}.tar.gz" && \
+    rm -rf "${GETH_ARCHIVE}"* && \
     chmod +x geth
 ENV PATH="${PATH}:${EXEC_DIR}"
 
 # Download prysm (consensus)
+# PRYSM_SIGNER is the key in Prysm's own https://github.com/OffchainLabs/prysm/blob/develop/prysm.sh
 ARG PRYSM_VERSION
-RUN mkdir -p "${PRYSM_DIR}" && \
+ARG PRYSM_SIGNER="0AE0051D647BA3C1A917AF4072E33E4DF1A5036E"
+RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_VERSION}" && \
+    BEACON_URL="${PRYSM_URL}/beacon-chain-v${PRYSM_VERSION}-${PLATFORM_ARCH}" && \
+    if [ "${ARCH}" = "amd64" ]; then \
+        BEACON_URL="${PRYSM_URL}/beacon-chain-v${PRYSM_VERSION}-modern-${PLATFORM_ARCH}"; \
+    fi && \
+    VALIDATOR_URL="${PRYSM_URL}/validator-v${PRYSM_VERSION}-${PLATFORM_ARCH}" && \
+    PRYSMCTL_URL="${PRYSM_URL}/prysmctl-v${PRYSM_VERSION}-${PLATFORM_ARCH}" && \
+    mkdir -p "${PRYSM_DIR}" && \
     cd "${PRYSM_DIR}" && \
-    export PRYSM_PLATFORM_ARCH="${PLATFORM_ARCH}" && \
-    if [ "$ARCH" = "amd64" ]; then export PRYSM_PLATFORM_ARCH="modern-${PLATFORM_ARCH}"; fi && \
-    curl -fLo beacon-chain "https://github.com/prysmaticlabs/prysm/releases/download/v${PRYSM_VERSION}/beacon-chain-v${PRYSM_VERSION}-${PRYSM_PLATFORM_ARCH}" && \
-    curl -fLo validator "https://github.com/prysmaticlabs/prysm/releases/download/v${PRYSM_VERSION}/validator-v${PRYSM_VERSION}-${PLATFORM_ARCH}" && \
-    curl -fLo prysmctl "https://github.com/prysmaticlabs/prysm/releases/download/v${PRYSM_VERSION}/prysmctl-v${PRYSM_VERSION}-${PLATFORM_ARCH}" && \
+    curl -fLo beacon-chain "${BEACON_URL}" && \
+    curl -fLo beacon-chain.sig "${BEACON_URL}.sig" && \
+    curl -fLo validator "${VALIDATOR_URL}" && \
+    curl -fLo validator.sig "${VALIDATOR_URL}.sig" && \
+    curl -fLo prysmctl "${PRYSMCTL_URL}" && \
+    curl -fLo prysmctl.sig "${PRYSMCTL_URL}.sig" && \
+    verify "${PRYSM_SIGNER}" beacon-chain validator prysmctl && \
+    rm ./*.sig && \
     chmod +x beacon-chain validator prysmctl
 ENV PATH="${PATH}:${PRYSM_DIR}"
 
-# Download mev-boost
+# Download mev-boost. Its releases are not signed, so mev-boost.sha256 holds the hashes of the
+# version's archives, and scripts/update.py changes the two together
 ARG MEVBOOST_VERSION
 ENV MEV_ARCHIVE="mev-boost_${MEVBOOST_VERSION}_linux_${ARCH}"
-RUN mkdir -p "${MEV_DIR}" && \
-    cd "${MEV_DIR}" && \
+COPY mev-boost.sha256 "${MEV_DIR}/"
+RUN cd "${MEV_DIR}" && \
     curl -fLO "https://github.com/flashbots/mev-boost/releases/download/v${MEVBOOST_VERSION}/${MEV_ARCHIVE}.tar.gz" && \
+    sha256sum --check --strict --ignore-missing mev-boost.sha256 && \
     tar -xvzf "${MEV_ARCHIVE}.tar.gz" && \
     rm -f "${MEV_ARCHIVE}.tar.gz" LICENSE README.md && \
     chmod +x mev-boost
