@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
-from staker.config import KILL_TIME, VALIDATOR_RESTART_WAIT
+from staker.config import KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
 from staker.environment import Environment
 from staker.node import Node, PrefixedStream
 from staker.snapshot import NoOpSnapshotManager
@@ -825,6 +825,38 @@ class TestNodeRun:
             node.run()
 
         mock_start.assert_called()
+
+    @pytest.mark.parametrize(("uptime", "pause"), [(0, RESTART_WAIT), (RESTART_WAIT, 0)])
+    def test_a_client_that_ends_restarts_all(self, node, mocker, clock, uptime, pause):
+        """After a short run the restart waits, so a client that can't start loops slowly."""
+        events = []
+
+        def start():
+            events.append(("start", clock.now))
+            if len(events) > 2:
+                raise KeyboardInterrupt
+            return [], []
+
+        def read(_rstreams):
+            clock.now += uptime
+            return []
+
+        def stop(*_, **__):
+            clock.now += 5
+            events.append(("stop", clock.now))
+
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", side_effect=start)
+        mocker.patch("staker.node.select.select", return_value=([], [], []))
+        mocker.patch.object(node, "_stream_logs", side_effect=read)
+        mocker.patch.object(node, "_any_process_is_dead", return_value=True)
+        mocker.patch.object(node, "_handle_gracefully", side_effect=stop)
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        stopped = 1000.0 + uptime + 5
+        assert events == [("start", 1000.0), ("stop", stopped), ("start", stopped + pause)]
 
     def test_run_checks_snapshot_update(self, node, mocker):
         """Test run checks snapshot update on start."""

@@ -29,6 +29,7 @@ from staker.config import (
     ETH_ADDR,
     KILL_TIME,
     MAX_LOG_BYTES,
+    RESTART_WAIT,
     SNAPSHOT_DAYS,
     VALIDATOR_RESTART_WAIT,
     VPN,
@@ -680,6 +681,7 @@ class Node:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
             processes, streams = self._start()
+            started_at = time()
             sent_interrupt = False
             error_interrupt = False
 
@@ -703,7 +705,11 @@ class Node:
                 if self._any_process_is_dead(processes):
                     break
 
+            uptime = time() - started_at
             self._handle_gracefully(self.processes, hard=False)
+            if uptime < RESTART_WAIT:
+                print(f"A client ended soon after the start, restarting in {RESTART_WAIT}s...")
+                sleep(RESTART_WAIT)
 
     def stop(self) -> None:
         """Stop the node gracefully and exit.
