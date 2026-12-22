@@ -612,17 +612,6 @@ class Node:
         self.processes[index] = {"process": new, "prefix": VALIDATION_PREFIX}
         self.streams[index] = PrefixedStream(stdout, VALIDATION_PREFIX)
 
-    def _poll_processes(self, processes: list[ProcessMeta]):
-        """Generate poll results for all processes.
-
-        Args:
-            processes: List of process metadata dicts.
-
-        Yields:
-            True for each dead process, False for running.
-        """
-        return (meta["process"].poll() is not None for meta in processes)
-
     def _all_processes_are_dead(self, processes: list[ProcessMeta]) -> bool:
         """Check if all processes have terminated.
 
@@ -632,10 +621,10 @@ class Node:
         Returns:
             True if all processes are dead.
         """
-        return all(self._poll_processes(processes))
+        return all(meta["process"].poll() is not None for meta in processes)
 
     def _any_process_is_dead(self, processes: list[ProcessMeta]) -> bool:
-        """Check if any process has terminated.
+        """Check if any process has terminated, and say which one, and how.
 
         Args:
             processes: List of process metadata dicts.
@@ -643,7 +632,12 @@ class Node:
         Returns:
             True if any process is dead.
         """
-        return any(self._poll_processes(processes))
+        dead = [meta for meta in processes if meta["process"].poll() is not None]
+        for meta in dead:
+            # The code is negative if a signal ended the process, as -9 for a lack of memory
+            message = f"{meta['prefix']} ended with code {meta['process'].returncode}"
+            print(Text(message, style="bright_red"))
+        return bool(dead)
 
     def _wait_for_exit(self, processes: list[ProcessMeta], streams: list[PrefixedStream]) -> bool:
         """Wait up to KILL_TIME for processes to end, and print all that they write.

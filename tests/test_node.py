@@ -299,14 +299,16 @@ class TestNodeProcessState:
         processes = [{"process": mock_proc1}, {"process": mock_proc2}]
         assert node._all_processes_are_dead(processes) is False
 
-    def test_any_process_is_dead_true(self, node):
-        mock_proc1 = MagicMock()
-        mock_proc1.poll.return_value = None  # Running
-        mock_proc2 = MagicMock()
-        mock_proc2.poll.return_value = 0  # Dead
+    def test_a_client_that_ended_is_named_with_its_exit_code(self, node, capsys):
+        """The restart of all four follows, and the log doesn't show which one caused it."""
+        for prefix, code in (("<<< EXECUTION >>>", None), ("[[[ CONSENSUS ]]]", -9)):
+            process = MagicMock(returncode=code)
+            process.poll.return_value = code
+            node._add_process(process, prefix)
 
-        processes = [{"process": mock_proc1}, {"process": mock_proc2}]
-        assert node._any_process_is_dead(processes) is True
+        assert node._any_process_is_dead(node.processes) is True
+
+        assert capsys.readouterr().out == "[[[ CONSENSUS ]]] ended with code -9\n"
 
     def test_any_process_is_dead_false(self, node):
         mock_proc1 = MagicMock()
