@@ -58,7 +58,7 @@ class Booster:
 
         valid_relays: list[str] = []
         for relay, res_time in relays.items():
-            if abs(avg - res_time) < (2 * dev):
+            if abs(avg - res_time) <= (2 * dev):
                 print(f"Valid relay: {relay}")
                 valid_relays.append(relay)
 

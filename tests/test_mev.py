@@ -73,6 +73,14 @@ class TestBooster:
         # Should return original RELAYS as fallback
         assert relays == ["https://relay1", "https://relay2"]
 
+    def test_get_relays_keeps_relays_that_answer_equally_fast(self, mocker):
+        booster = Booster()
+        mocker.patch.object(booster, "ping", return_value=0.1)
+        mocker.patch("staker.mev.RELAYS", ["https://relay1", "https://relay2"])
+        mocker.patch("staker.mev.sleep")
+
+        assert booster.get_relays() == ["https://relay1", "https://relay2"]
+
     def test_ping_returns_response_time_on_success(self, mocker):
         """Verify ping returns elapsed time on successful request."""
         booster = Booster()

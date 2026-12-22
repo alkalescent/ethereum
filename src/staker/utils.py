@@ -1,9 +1,11 @@
 """Utility functions for the Ethereum staking node."""
 
 import re
+from ipaddress import ip_address
 from time import sleep
 
 import requests
+from rich.text import Text
 
 from staker.config import LOG_STYLES
 
@@ -17,45 +19,52 @@ LOG_PATTERN: re.Pattern[str] = re.compile(
 )
 
 
-def get_public_ip() -> str:
-    """Get the current public IP address with failover between domains.
+def try_public_ip() -> str | None:
+    """Ask each domain in IP_CHECK_DOMAINS once for the current public IP address.
 
-    Tries each domain in IP_CHECK_DOMAINS, rotating on failure and waiting
-    a second between attempts, until one succeeds. Logs failures to console.
+    Logs failures to console.
+
+    Returns:
+        The address, or None if no domain answered with one.
+    """
+    for domain in IP_CHECK_DOMAINS:
+        try:
+            response = requests.get(f"https://{domain}", timeout=5)
+            response.raise_for_status()
+            return str(ip_address(response.text.strip()))
+        except (requests.exceptions.RequestException, ValueError) as e:
+            print(f"No IP address from {domain}: {e}")
+    return None
+
+
+def get_public_ip() -> str:
+    """Get the current public IP address, trying every second until there is one.
 
     Returns:
         The public IP address as a string.
     """
-    domain_idx = 0
-    while True:
-        domain = IP_CHECK_DOMAINS[domain_idx]
-        try:
-            return requests.get(f"https://{domain}", timeout=5).text
-        except requests.exceptions.RequestException as e:
-            print(f"Failed to reach {domain}: {e}, trying alternate...")
-            domain_idx = (domain_idx + 1) % len(IP_CHECK_DOMAINS)
-            sleep(1)
+    while (address := try_public_ip()) is None:
+        sleep(1)
+    return address
 
 
-def colorize_log(text: str) -> str:
-    """Apply Rich console color styles to log text.
+def colorize_log(text: str) -> Text:
+    """Style the keywords in log text for the Rich console.
 
-    Wraps each keyword in the text with Rich markup for colored output, in
-    one pass, so a keyword is never marked twice or split by a shorter one.
+    One pass finds them, so a keyword is never styled twice or split by a shorter one.
+    Rich prints a Text as it is. In a string it would read brackets as markup, drop
+    some, and raise an error for others.
 
     Args:
         text: The log line to colorize.
 
     Returns:
-        The text with Rich color markup applied.
+        The text with its keywords styled.
     """
-
-    def mark(match: re.Match[str]) -> str:
-        key = match.group(0)
-        style = LOG_STYLES[key]
-        return f"[{style}]{key}[/{style}]"
-
-    return LOG_PATTERN.sub(mark, text)
+    styled = Text(text)
+    for match in LOG_PATTERN.finditer(text):
+        styled.stylize(LOG_STYLES[match.group(0)], *match.span())
+    return styled
 
 
 def get_checkpoint_url(network: str) -> str:

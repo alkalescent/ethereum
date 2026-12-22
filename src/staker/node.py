@@ -19,6 +19,7 @@ from time import sleep, time
 from typing import IO, Protocol, TypedDict, runtime_checkable
 
 from rich.console import Console
+from rich.text import Text
 
 from staker.config import (
     AWS,
@@ -27,6 +28,8 @@ from staker.config import (
     EPOCH,
     ETH_ADDR,
     KILL_TIME,
+    MAX_LOG_BYTES,
+    RESTART_WAIT,
     SNAPSHOT_DAYS,
     VALIDATOR_RESTART_WAIT,
     VPN,
@@ -35,7 +38,13 @@ from staker.config import (
 from staker.environment import AWSEnvironment, Environment, LocalEnvironment
 from staker.mev import Booster
 from staker.snapshot import NoOpSnapshotManager, Snapshot, SnapshotManager
-from staker.utils import colorize_log, get_checkpoint, get_checkpoint_url, get_public_ip
+from staker.utils import (
+    colorize_log,
+    get_checkpoint,
+    get_checkpoint_url,
+    get_public_ip,
+    try_public_ip,
+)
 
 home_dir = os.path.expanduser("~")
 platform = sys.platform.lower()
@@ -140,6 +149,7 @@ class Node:
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
+        os.makedirs(os.path.dirname(self.logs_file), exist_ok=True)
         with open(self.logs_file, "w") as _:
             pass
 
@@ -153,11 +163,15 @@ class Node:
             The subprocess.Popen handle.
         """
         print(f"Running cmd: {' '.join(cmd)}")
+        # The VPN's password and, in AWS, the address of the task role's keys
+        secrets = ("VPN_", "AWS_")
+        env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
         # select() sees the pipe, and a buffer would take a whole burst of lines out of it
         # for one readline(), so the rest would wait there until the process writes again.
         process = subprocess.Popen(
             cmd,
             bufsize=0,
+            env=env,
             shell=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -227,9 +241,8 @@ class Node:
             checkpoint = get_checkpoint(network)
             args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
         except Exception as e:
-            print(
-                f"[bright_yellow]WARNING: Failed to fetch weak subjectivity checkpoint: {e}[/bright_yellow]"
-            )
+            warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
+            print(Text(warning, style="bright_yellow"))
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
@@ -311,42 +324,45 @@ class Node:
         if path and os.path.exists(path):
             os.unlink(path)
 
-    def _wait_for_vpn(self) -> list[ProcessMeta]:
-        """Wait for VPN connection with timeout and retry.
+    def _add_process(self, process: subprocess.Popen[bytes], prefix: str) -> None:
+        """Manage a process as soon as it runs, so that a stop during the start reaches it.
 
-        Attempts to connect to VPN, retrying indefinitely if the connection
-        times out after VPN_TIMEOUT seconds.
-
-        Returns:
-            List containing the VPN process metadata.
+        Args:
+            process: The started process.
+            prefix: Log message prefix.
         """
-        processes: list[ProcessMeta] = []
+        stdout = process.stdout
+        assert stdout is not None
+        self.processes.append({"process": process, "prefix": prefix})
+        self.streams.append(PrefixedStream(stdout, prefix))
+
+    def _wait_for_vpn(self) -> None:
+        """Connect to a VPN, and wait until the public IP address has changed.
+
+        Starts another one, indefinitely, if that takes longer than VPN_TIMEOUT seconds.
+        """
         start_ip = get_public_ip()
-        vpn_connected = False
-        creds_path = None
 
-        while not vpn_connected:
+        while True:
             vpn_process, creds_path = self._vpn()
-            processes.append({"process": vpn_process, "prefix": "xxx OPENVPN__ xxx"})
-            elapsed = 0
+            self._add_process(vpn_process, "xxx OPENVPN__ xxx")
+            deadline = time() + VPN_TIMEOUT
 
-            while start_ip == get_public_ip() and elapsed < VPN_TIMEOUT:
-                print("Waiting for VPN...")
-                sleep(VPN_TIMEOUT / 3)
-                elapsed += VPN_TIMEOUT / 3
-
-            if start_ip == get_public_ip():
-                print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
-                os.kill(vpn_process.pid, signal.SIGKILL)
-                processes.pop()
+            try:
+                while time() < deadline:
+                    print("Waiting for VPN...")
+                    sleep(VPN_TIMEOUT / 3)
+                    # None is a tunnel that passes nothing on
+                    if try_public_ip() not in (None, start_ip):
+                        return
+            finally:
+                # OpenVPN has read them, or the next one gets its own
                 self._cleanup_creds(creds_path)
-            else:
-                vpn_connected = True
 
-        # Clean up creds file after VPN connects (OpenVPN has already read it)
-        self._cleanup_creds(creds_path)
-
-        return processes
+            print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
+            vpn_process.kill()
+            self.processes.pop()
+            self.streams.pop()
 
     def _start(self) -> tuple[list[ProcessMeta], list[ProcessStream]]:
         """Start all node processes.
@@ -357,35 +373,24 @@ class Node:
         Returns:
             Tuple of (processes list, stdout streams list).
         """
-        processes: list[ProcessMeta] = []
+        self.processes = []
+        self.streams = []
+        self.runner_failed_at = None
 
         if VPN:
-            processes = self._wait_for_vpn()
-
-        processes += [
-            {"process": self._execution(), "prefix": "<<< EXECUTION >>>"},
-            {"process": self._consensus(), "prefix": "[[[ CONSENSUS ]]]"},
-        ]
+            self._wait_for_vpn()
+        self._add_process(self._execution(), "<<< EXECUTION >>>")
+        self._add_process(self._consensus(), "[[[ CONSENSUS ]]]")
         if self.validator_halted or os.path.exists(self.halt_file):
             self.validator_halted = True
             self._show_halt()
         else:
-            processes.append({"process": self._validation(), "prefix": VALIDATION_PREFIX})
-        processes.append({"process": self._mev(), "prefix": "+++ MEV_BOOST +++"})
-
-        streams: list[ProcessStream] = []
-        for meta in processes:
-            stdout = meta["process"].stdout
-            assert stdout is not None
-            streams.append(PrefixedStream(stdout, meta["prefix"]))
-
-        self.processes = processes
-        self.streams = streams
-        self.runner_failed_at = None
-        return processes, streams
+            self._add_process(self._validation(), VALIDATION_PREFIX)
+        self._add_process(self._mev(), "+++ MEV_BOOST +++")
+        return self.processes, self.streams
 
     def _signal_processes(self, sig: signal.Signals, prefix: str, *, hard: bool = True) -> None:
-        """Send a signal to all managed processes.
+        """Send a signal to all managed processes that still run.
 
         Args:
             sig: The signal to send.
@@ -395,10 +400,7 @@ class Node:
         if hard or not self.kill_in_progress:
             print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
             for meta in self.processes:
-                try:
-                    os.kill(meta["process"].pid, sig)
-                except OSError as e:
-                    logging.exception(e)
+                meta["process"].send_signal(sig)
 
     def _interrupt(self, **kwargs) -> None:
         """Send SIGINT to all processes."""
@@ -425,12 +427,28 @@ class Node:
         decoded = line.decode(errors="replace").strip()
         if decoded:
             log = f"{prefix} {decoded}"
-            colored = colorize_log(log)
-            print(colored if self.env.use_colored_logs() else log)
-            with open(self.logs_file, "a") as file:
-                file.write(f"{log}\n")
+            print(colorize_log(log) if self.env.use_colored_logs() else Text(log))
+            self._write_log(log)
             return log
         return None
+
+    def _write_log(self, log: str) -> None:
+        """Add a line to the log file, and set the file aside once it is full.
+
+        A failed write, on a full disk for example, only leaves a message: an error here
+        would end the node, and with it every client at once.
+
+        Args:
+            log: The formatted log line.
+        """
+        try:
+            with open(self.logs_file, "ab") as file:
+                file.write(f"{log}\n".encode())
+                full = file.tell() >= MAX_LOG_BYTES
+            if full:
+                os.replace(self.logs_file, f"{self.logs_file}.1")
+        except OSError as e:
+            print(Text(f"Could not write to the log file: {e}", style="bright_red"))
 
     def _stream_logs(self, rstreams: list[ProcessStream]) -> list[str | None]:
         """Read and print available log lines from streams.
@@ -555,14 +573,8 @@ class Node:
         process = old["process"]
         print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
-            try:
-                os.kill(process.pid, sig)
-            except OSError as e:
-                logging.exception(e)
-            start = time()
-            while process.poll() is None and time() - start < KILL_TIME:
-                sleep(1)
-            if process.poll() is not None:
+            process.send_signal(sig)
+            if self._wait_for_exit([old], [self.streams[index]]):
                 break
         else:
             # A stuck disk can keep a killed process alive. Draining its output would wait
@@ -615,6 +627,30 @@ class Node:
         """
         return any(self._poll_processes(processes))
 
+    def _wait_for_exit(self, processes: list[ProcessMeta], streams: list[ProcessStream]) -> bool:
+        """Wait up to KILL_TIME for processes to end, and print what they write.
+
+        A process whose pipe is full waits for a reader, so without one it can't end.
+
+        Args:
+            processes: List of process metadata dicts.
+            streams: Their streams.
+
+        Returns:
+            True if all processes are dead.
+        """
+        streams = list(streams)
+        start = time()
+        while not self._all_processes_are_dead(processes) and time() - start < KILL_TIME:
+            for stream in select.select(streams, [], [], 1)[0]:
+                # All that the pipe holds. readline() would wait for the end of a line.
+                output = os.read(stream.fileno(), 2**16)
+                if not output:
+                    streams.remove(stream)
+                for line in output.splitlines():
+                    self._halt_on_doppelganger([self._print_line(stream.prefix, line)])
+        return self._all_processes_are_dead(processes)
+
     def _handle_gracefully(self, processes: list[ProcessMeta], *, hard: bool) -> None:
         """Gracefully stop all processes with escalating signals.
 
@@ -625,18 +661,11 @@ class Node:
             processes: List of process metadata dicts.
             hard: Whether this is a hard stop (ignores kill_in_progress).
         """
-
-        def wait_for_exit() -> bool:
-            start = time()
-            while not self._all_processes_are_dead(processes) and time() - start < KILL_TIME:
-                sleep(1)
-            return self._all_processes_are_dead(processes)
-
         # Send SIGINT first for graceful shutdown
         self._interrupt(hard=hard)
-        if not wait_for_exit():
+        if not self._wait_for_exit(processes, self.streams):
             self._terminate(hard=hard)
-        if not wait_for_exit():
+        if not self._wait_for_exit(processes, self.streams):
             self._kill(hard=hard)
         # Log rest of output
         self._squeeze_logs(self.processes)
@@ -660,6 +689,7 @@ class Node:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
             processes, streams = self._start()
+            started_at = time()
             sent_interrupt = False
             error_interrupt = False
 
@@ -683,14 +713,20 @@ class Node:
                 if self._any_process_is_dead(processes):
                     break
 
+            uptime = time() - started_at
             self._handle_gracefully(self.processes, hard=False)
+            if uptime < RESTART_WAIT:
+                print(f"A client ended soon after the start, restarting in {RESTART_WAIT}s...")
+                sleep(RESTART_WAIT)
 
     def stop(self) -> None:
         """Stop the node gracefully and exit.
 
         Handles graceful shutdown, creates final snapshot if draining,
-        then exits the process.
+        then exits the process. A second signal changes nothing.
         """
+        if self.kill_in_progress:
+            return
         self.kill_in_progress = True
         self._handle_gracefully(self.processes, hard=True)
         print("Node stopped")

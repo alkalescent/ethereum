@@ -14,10 +14,14 @@ DEV: bool = DEPLOY_ENV.lower() == "dev"
 # Process management
 KILL_TIME: int = 30
 VPN_TIMEOUT: int = 10
+RESTART_WAIT: int = 60  # Seconds before the restart after a run shorter than this
 EPOCH: int = 32 * 12  # Seconds in an epoch of 32 slots
 # Seconds before restarting a validator whose start failed: one epoch more than the three
 # that Prysm's doppelganger check reads, so the new one's check doesn't find the old one.
 VALIDATOR_RESTART_WAIT: int = 4 * EPOCH
+# The log file is on the disk that the chain needs. At this size it is set aside as the one
+# older file that is kept, and a new one starts.
+MAX_LOG_BYTES: int = 100 * 1024**2
 
 
 def get_env_bool(var_name: str) -> bool:

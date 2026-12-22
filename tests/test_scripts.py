@@ -40,3 +40,9 @@ def test_run_keeps_the_validator_database(tmp_path):
     mounts = [value for flag, value in pairwise(args) if flag == "-v"]
     # Prysm's validator keeps its database in ~/.eth2, and the image's home is /root
     assert "/home/staker/.eth2validators/db:/root/.eth2" in mounts
+
+
+def test_kill_interrupts_the_node_and_waits_for_its_end(tmp_path):
+    args = docker_args("kill.sh", tmp_path)
+
+    assert args == ["kill", "--signal=SIGINT", "ethereum", "wait", "ethereum"]
