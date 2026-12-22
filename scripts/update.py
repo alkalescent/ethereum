@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fetch latest stable versions from GitHub releases and update versions.env.
 
-Auto-commits and pushes if not on master branch.
+MEV-Boost's releases are not signed, so the hashes of its new archives go to
+mev-boost.sha256. Auto-commits and pushes if not on master branch.
 """
 
 import subprocess
@@ -13,11 +14,12 @@ import requests
 # GitHub repos to fetch versions from
 REPOS = {
     "geth": "ethereum/go-ethereum",
-    "prysm": "prysmaticlabs/prysm",
+    "prysm": "OffchainLabs/prysm",
     "mevboost": "flashbots/mev-boost",
 }
 
 VERSIONS_FILE = Path(__file__).parent.parent / "versions.env"
+CHECKSUMS_FILE = VERSIONS_FILE.parent / "mev-boost.sha256"
 GITHUB_HEADERS = {"Accept": "application/vnd.github.v3+json"}
 
 
@@ -85,6 +87,18 @@ def parse_version(release: dict) -> str:
     return tag.lstrip("v")
 
 
+def get_mevboost_checksums(version: str) -> str:
+    """Fetch the hashes of a release's Linux archives, one "hash  name" line each."""
+    url = f"https://github.com/{REPOS['mevboost']}/releases/download/v{version}/checksums.txt"
+    response = requests.get(url, timeout=30)
+    response.raise_for_status()
+    archives = ("_linux_amd64.tar.gz", "_linux_arm64.tar.gz")
+    lines = [line for line in response.text.splitlines() if line.endswith(archives)]
+    if len(lines) != len(archives):
+        raise ValueError(f"No hashes for MEV-Boost {version}'s Linux archives")
+    return "\n".join(lines) + "\n"
+
+
 def get_current_branch() -> str:
     """Get current git branch name."""
     result = subprocess.run(
@@ -97,9 +111,9 @@ def get_current_branch() -> str:
 
 
 def git_commit_and_push(message: str) -> bool:
-    """Commit versions.env and push. Returns True if successful."""
+    """Commit the versions and hashes and push. Returns True if successful."""
     try:
-        subprocess.run(["git", "add", str(VERSIONS_FILE)], check=True)
+        subprocess.run(["git", "add", str(VERSIONS_FILE), str(CHECKSUMS_FILE)], check=True)
 
         # Check if there are changes to commit
         result = subprocess.run(
@@ -143,6 +157,7 @@ def main() -> int:
     mev_release = get_latest_release(REPOS["mevboost"])
     mev_version = parse_version(mev_release)
     versions["MEVBOOST_VERSION"] = mev_version
+    checksums = get_mevboost_checksums(mev_version)
     print(f"    MEV-Boost: {mev_version}")
 
     # Validate versions
@@ -156,7 +171,8 @@ def main() -> int:
         content += f"{key}={value}\n"
 
     VERSIONS_FILE.write_text(content)
-    print(f"\nWritten to {VERSIONS_FILE}")
+    CHECKSUMS_FILE.write_text(checksums)
+    print(f"\nWritten to {VERSIONS_FILE} and {CHECKSUMS_FILE}")
 
     # Auto-commit if not on master
     branch = get_current_branch()
