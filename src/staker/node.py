@@ -565,10 +565,7 @@ class Node:
         print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
             process.send_signal(sig)
-            start = time()
-            while process.poll() is None and time() - start < KILL_TIME:
-                sleep(1)
-            if process.poll() is not None:
+            if self._wait_for_exit([old], [self.streams[index]]):
                 break
         else:
             # A stuck disk can keep a killed process alive. Draining its output would wait
@@ -621,6 +618,30 @@ class Node:
         """
         return any(self._poll_processes(processes))
 
+    def _wait_for_exit(self, processes: list[ProcessMeta], streams: list[ProcessStream]) -> bool:
+        """Wait up to KILL_TIME for processes to end, and print what they write.
+
+        A process whose pipe is full waits for a reader, so without one it can't end.
+
+        Args:
+            processes: List of process metadata dicts.
+            streams: Their streams.
+
+        Returns:
+            True if all processes are dead.
+        """
+        streams = list(streams)
+        start = time()
+        while not self._all_processes_are_dead(processes) and time() - start < KILL_TIME:
+            for stream in select.select(streams, [], [], 1)[0]:
+                # All that the pipe holds. readline() would wait for the end of a line.
+                output = os.read(stream.fileno(), 2**16)
+                if not output:
+                    streams.remove(stream)
+                for line in output.splitlines():
+                    self._halt_on_doppelganger([self._print_line(stream.prefix, line)])
+        return self._all_processes_are_dead(processes)
+
     def _handle_gracefully(self, processes: list[ProcessMeta], *, hard: bool) -> None:
         """Gracefully stop all processes with escalating signals.
 
@@ -631,18 +652,11 @@ class Node:
             processes: List of process metadata dicts.
             hard: Whether this is a hard stop (ignores kill_in_progress).
         """
-
-        def wait_for_exit() -> bool:
-            start = time()
-            while not self._all_processes_are_dead(processes) and time() - start < KILL_TIME:
-                sleep(1)
-            return self._all_processes_are_dead(processes)
-
         # Send SIGINT first for graceful shutdown
         self._interrupt(hard=hard)
-        if not wait_for_exit():
+        if not self._wait_for_exit(processes, self.streams):
             self._terminate(hard=hard)
-        if not wait_for_exit():
+        if not self._wait_for_exit(processes, self.streams):
             self._kill(hard=hard)
         # Log rest of output
         self._squeeze_logs(self.processes)

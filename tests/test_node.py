@@ -49,6 +49,24 @@ class MockEnvironment(Environment):
         return self._snapshots
 
 
+@pytest.fixture
+def clock(mocker):
+    """Patch time() to a settable clock, which sleep() and a silent select() advance."""
+    clock = SimpleNamespace(now=1000.0)
+    mocker.patch("staker.node.time", side_effect=lambda: clock.now)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    def silent_select(_rlist, _wlist, _xlist, timeout):
+        sleep(timeout)
+        return [], [], []
+
+    mocker.patch("staker.node.sleep", side_effect=sleep)
+    mocker.patch("staker.node.select.select", side_effect=silent_select)
+    return clock
+
+
 class TestNodeInit:
     """Tests for Node initialization."""
 
@@ -307,18 +325,6 @@ class TestNodeValidatorRestart:
         logs_file = tmp_path / "logs.txt"
         env = MockEnvironment(logs_path=str(logs_file))
         return Node(env=env, snapshot=NoOpSnapshotManager())
-
-    @pytest.fixture
-    def clock(self, mocker):
-        """Patch time() to a settable clock and make sleep() advance it."""
-        clock = SimpleNamespace(now=1000.0)
-        mocker.patch("staker.node.time", side_effect=lambda: clock.now)
-
-        def sleep(seconds):
-            clock.now += seconds
-
-        mocker.patch("staker.node.sleep", side_effect=sleep)
-        return clock
 
     @staticmethod
     def _running(node):
@@ -661,6 +667,72 @@ class TestNodeGracefulShutdown:
         node._handle_gracefully([], hard=True)
 
         mock_squeeze.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("ends_on", "sent"),
+        [
+            (signal.SIGINT, [signal.SIGINT]),
+            (signal.SIGTERM, [signal.SIGINT, signal.SIGTERM]),
+            (signal.SIGKILL, [signal.SIGINT, signal.SIGTERM, signal.SIGKILL]),
+        ],
+    )
+    def test_each_signal_gets_kill_time_before_the_next(self, node, mocker, clock, ends_on, sent):
+        mocker.patch.object(node, "_squeeze_logs")
+        signals = []
+
+        def client():
+            process = MagicMock()
+            process.poll.return_value = None
+
+            def receive(sig):
+                signals.append((sig, clock.now))
+                if sig == ends_on:
+                    process.poll.return_value = 0
+
+            process.send_signal.side_effect = receive
+            return process
+
+        for _ in range(2):
+            node._add_process(client(), "PREFIX")
+
+        node._handle_gracefully(node.processes, hard=False)
+
+        times = {sig: 1000.0 + i * KILL_TIME for i, sig in enumerate(sent)}
+        assert signals == [(sig, times[sig]) for sig in sent for _ in range(2)]
+
+    def test_a_client_can_write_more_than_a_pipe_holds_while_it_stops(self, node, mocker, capsys):
+        """It waits for a reader once the pipe is full, so it ends only if somebody reads."""
+        mocker.patch("staker.node.KILL_TIME", 3)
+        code = """
+import signal, sys, time
+
+def stop(*_):
+    for i in range(200):
+        print(f"last line {i} " + "x" * 1000, flush=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGINT, stop)
+print("ready", flush=True)
+time.sleep(60)
+"""
+        process = node._run_cmd([sys.executable, "-c", code])
+        node._add_process(process, "PREFIX")
+        assert process.stdout.readline() == b"ready\n"
+
+        node._handle_gracefully(node.processes, hard=False)
+
+        assert process.wait() == 0
+        assert capsys.readouterr().out.count("PREFIX last line") == 200
+
+    def test_the_wait_leaves_a_closed_pipe_alone(self, node, mocker):
+        """select() reports the end of a pipe at once, every time."""
+        code = "import os, time; os.close(1); os.close(2); time.sleep(0.5)"
+        process = node._run_cmd([sys.executable, "-c", code])
+        node._add_process(process, "PREFIX")
+        spy = mocker.spy(select, "select")
+
+        assert node._wait_for_exit(node.processes, node.streams) is True
+        assert spy.call_count < 5
 
     def test_stop_sets_kill_in_progress(self, node, mocker):
         """Verify stop sets the kill_in_progress flag."""
