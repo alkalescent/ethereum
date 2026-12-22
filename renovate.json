@@ -1,0 +1,99 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Monthly updates that Renovate merges itself once every check passes (README.md, Dependencies).",
+    "GitHub starts scheduled runs hours late, so the window is the whole 1st (UTC). prHourlyLimit is 0, since its default of 2 an hour could hold the rest for another month.",
+    "Every commit carries [skip release], a security update's too, so its merge publishes nothing (release.yml): the package stays as it was."
+  ],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "schedule": ["* * 1 * *"],
+  "updateNotScheduled": true,
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "platformAutomerge": false,
+  "automergeType": "pr",
+  "rebaseWhen": "behind-base-branch",
+  "commitMessageSuffix": "[skip release]",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": true,
+    "schedule": ["* * 1 * *"]
+  },
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": "7 days",
+    "commitMessageSuffix": "[SECURITY] [skip release]"
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "uv's installer in the Dockerfile",
+      "managerFilePatterns": ["/(^|/)Dockerfile$/"],
+      "matchStrings": ["https://astral\\.sh/uv/(?<currentValue>\\d+\\.\\d+\\.\\d+)/install\\.sh"],
+      "depNameTemplate": "uv",
+      "packageNameTemplate": "astral-sh/uv",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "geth's release and the commit of its tag, which the archive's name carries. Renovate writes all 40 characters, and the Dockerfile cuts them to 8.",
+      "managerFilePatterns": ["/(^|/)versions\\.env$/"],
+      "matchStrings": ["(?:^|\\n)GETH_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\nGETH_COMMIT=(?<currentDigest>[0-9a-f]{8}(?:[0-9a-f]{32})?)(?:\\n|$)"],
+      "depNameTemplate": "geth",
+      "packageNameTemplate": "ethereum/go-ethereum",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Prysm's release",
+      "managerFilePatterns": ["/(^|/)versions\\.env$/"],
+      "matchStrings": ["(?:^|\\n)PRYSM_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:\\n|$)"],
+      "depNameTemplate": "prysm",
+      "packageNameTemplate": "OffchainLabs/prysm",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Every minor, patch, pin, and digest update in one PR, merged once its checks pass.",
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "monthly updates",
+      "automerge": true
+    },
+    {
+      "description": "uv refreshes the lock file under its own seven days ([tool.uv] exclude-newer in pyproject.toml), which Renovate cannot age.",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Each major in its own PR, never merged by Renovate.",
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    },
+    {
+      "description": "Python's next minor in .python-version and the workflows, in one PR that a person merges.",
+      "matchDepNames": ["python"],
+      "groupName": "Python",
+      "automerge": false
+    },
+    {
+      "description": "The image's Ubuntu release, in a PR that a person merges, since no check runs the node on it.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ubuntu"],
+      "groupName": "Ubuntu",
+      "automerge": false
+    },
+    {
+      "description": "geth and Prysm each in its own PR that a person merges, since a release can change the flags the node passes. MEV-Boost has no manager: its update also writes mev-boost.sha256, which make update does.",
+      "matchDepNames": ["geth", "prysm"],
+      "groupName": null,
+      "automerge": false,
+      "prBodyNotes": ["Read this client's release notes for added, renamed, or removed flags before merging."]
+    }
+  ]
+}
