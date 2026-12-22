@@ -173,6 +173,15 @@ class TestNodeLogging:
         result = node._print_line("PREFIX", b"caf\xe9 latin-1\n")
         assert result == "PREFIX caf\ufffd latin-1"
 
+    @pytest.mark.parametrize("colored", [True, False])
+    def test_print_line_shows_brackets_as_they_are(self, node, capsys, colored):
+        """Rich would drop [eth/68] as a style, and raise an error for a name with [/."""
+        node.env._colored = colored
+        line = "INFO [eth/68] [/eth2/ping/1/ssz] :100:"
+
+        assert node._print_line("PREFIX", line.encode()) == f"PREFIX {line}"
+        assert capsys.readouterr().out == f"PREFIX {line}\n"
+
 
 class TestNodeProcessState:
     """Tests for Node process state checking."""
@@ -1187,7 +1196,9 @@ class TestConsensusCheckpointFailure:
     def test_consensus_continues_when_checkpoint_fails(self, node, mocker):
         """Test consensus starts even when weak subjectivity checkpoint fails."""
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", side_effect=Exception("network error"))
+        # Rich would raise an error for this text in a string with markup
+        error = Exception("network error [/checkpoint]")
+        mocker.patch("staker.node.get_checkpoint", side_effect=error)
 
         node._consensus()
 

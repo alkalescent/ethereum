@@ -4,6 +4,7 @@ import re
 from time import sleep
 
 import requests
+from rich.text import Text
 
 from staker.config import LOG_STYLES
 
@@ -37,25 +38,23 @@ def get_public_ip() -> str:
             sleep(1)
 
 
-def colorize_log(text: str) -> str:
-    """Apply Rich console color styles to log text.
+def colorize_log(text: str) -> Text:
+    """Style the keywords in log text for the Rich console.
 
-    Wraps each keyword in the text with Rich markup for colored output, in
-    one pass, so a keyword is never marked twice or split by a shorter one.
+    One pass finds them, so a keyword is never styled twice or split by a shorter one.
+    Rich prints a Text as it is. In a string it would read brackets as markup, drop
+    some, and raise an error for others.
 
     Args:
         text: The log line to colorize.
 
     Returns:
-        The text with Rich color markup applied.
+        The text with its keywords styled.
     """
-
-    def mark(match: re.Match[str]) -> str:
-        key = match.group(0)
-        style = LOG_STYLES[key]
-        return f"[{style}]{key}[/{style}]"
-
-    return LOG_PATTERN.sub(mark, text)
+    styled = Text(text)
+    for match in LOG_PATTERN.finditer(text):
+        styled.stylize(LOG_STYLES[match.group(0)], *match.span())
+    return styled
 
 
 def get_checkpoint_url(network: str) -> str:

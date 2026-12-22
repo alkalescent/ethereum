@@ -19,6 +19,7 @@ from time import sleep, time
 from typing import IO, Protocol, TypedDict, runtime_checkable
 
 from rich.console import Console
+from rich.text import Text
 
 from staker.config import (
     AWS,
@@ -227,9 +228,8 @@ class Node:
             checkpoint = get_checkpoint(network)
             args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
         except Exception as e:
-            print(
-                f"[bright_yellow]WARNING: Failed to fetch weak subjectivity checkpoint: {e}[/bright_yellow]"
-            )
+            warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
+            print(Text(warning, style="bright_yellow"))
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
@@ -425,8 +425,7 @@ class Node:
         decoded = line.decode(errors="replace").strip()
         if decoded:
             log = f"{prefix} {decoded}"
-            colored = colorize_log(log)
-            print(colored if self.env.use_colored_logs() else log)
+            print(colorize_log(log) if self.env.use_colored_logs() else Text(log))
             with open(self.logs_file, "a") as file:
                 file.write(f"{log}\n")
             return log
