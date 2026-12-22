@@ -15,7 +15,7 @@ import requests
 
 from staker.config import KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
 from staker.environment import Environment
-from staker.node import Node, PrefixedStream
+from staker.node import Node, PrefixedStream, main
 from staker.snapshot import NoOpSnapshotManager
 
 
@@ -105,6 +105,23 @@ class TestNodeInit:
         node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
         assert ".ethereum" in node.geth_data_dir
         assert ".eth2" in node.prysm_data_dir
+
+    @pytest.mark.parametrize(
+        ("dev", "geth"), [(False, "/mnt/ebs/.ethereum"), (True, "/mnt/ebs/.ethereum/hoodi")]
+    )
+    def test_the_container_uses_the_folders_on_the_mounted_disk(self, mocker, tmp_path, dev, geth):
+        """In any other folder the chain and the wallet would be empty."""
+        mocker.patch("staker.node.DOCKER", True)
+        mocker.patch("staker.node.DEV", dev)
+        mocker.patch("staker.node.platform", "linux")
+        env = MockEnvironment(logs_path=str(tmp_path / "logs.txt"), data_prefix="/mnt/ebs")
+
+        node = Node(env=env, snapshot=NoOpSnapshotManager())
+
+        assert node.geth_data_dir == geth
+        assert node.ipc_path == f"{geth}/geth.ipc"
+        assert node.prysm_data_dir == "/mnt/ebs/.eth2"
+        assert node.prysm_wallet_dir == "/mnt/ebs/.eth2validators/prysm-wallet-v2"
 
 
 class TestNodeProcesses:
@@ -354,6 +371,10 @@ class TestNodeValidatorRestart:
             process.poll.return_value = None
             node.processes.append({"process": process, "prefix": prefix})
         node.streams = [MagicMock(prefix=prefix) for prefix in prefixes]
+
+    def test_the_wait_is_four_epochs(self):
+        """After a shorter one, the new validator's check can find the old one's votes."""
+        assert VALIDATOR_RESTART_WAIT >= 4 * 32 * 12
 
     def test_restarts_only_after_the_wait(self, node, mocker, clock):
         restart = mocker.patch.object(node, "_restart_validator")
@@ -1344,3 +1365,16 @@ class TestConsensusCheckpointFailure:
         mock_run.assert_called_once()
         call_args = mock_run.call_args[0][0]
         assert not any("weak-subjectivity-checkpoint" in arg for arg in call_args)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_main_stops_the_node_on_a_signal(mocker, signum):
+    """The handlers are in place before the first client starts."""
+    node = mocker.patch("staker.node.Node").return_value
+    handlers = {}
+    mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
+    node.run.side_effect = lambda: handlers[signum](signum, None)
+
+    main()
+
+    node.stop.assert_called_once_with()
