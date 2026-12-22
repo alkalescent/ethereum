@@ -671,6 +671,18 @@ class TestNodeGracefulShutdown:
 
         assert node.kill_in_progress is True
 
+    def test_a_second_stop_changes_nothing(self, node, mocker):
+        """The clients panic after repeated interrupts, and a snapshot would be made twice."""
+        handle = mocker.patch.object(
+            node, "_handle_gracefully", side_effect=lambda *_, **__: node.stop()
+        )
+        leave = mocker.patch("staker.node.exit")
+
+        node.stop()
+
+        handle.assert_called_once()
+        leave.assert_called_once_with(0)
+
     def test_stop_calls_handle_gracefully(self, node, mocker):
         """Verify stop calls handle_gracefully."""
         mock_handle = mocker.patch.object(node, "_handle_gracefully")
@@ -742,22 +754,6 @@ class TestNodeRun:
 
         mock_start.assert_called()
 
-    def test_start_with_vpn_enabled(self, node, mocker):
-        """Test _start includes VPN when VPN=True."""
-        mocker.patch("staker.node.VPN", True)
-        mocker.patch.object(
-            node, "_wait_for_vpn", return_value=[{"process": MagicMock(), "prefix": "VPN"}]
-        )
-        mocker.patch.object(node, "_execution", return_value=MagicMock(stdout=MagicMock()))
-        mocker.patch.object(node, "_consensus", return_value=MagicMock(stdout=MagicMock()))
-        mocker.patch.object(node, "_validation", return_value=MagicMock(stdout=MagicMock()))
-        mocker.patch.object(node, "_mev", return_value=MagicMock(stdout=MagicMock()))
-
-        processes, streams = node._start()
-
-        assert len(processes) == 5  # VPN + 4 clients
-        node._wait_for_vpn.assert_called_once()
-
     def test_run_checks_snapshot_update(self, node, mocker):
         """Test run checks snapshot update on start."""
         mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
@@ -826,9 +822,9 @@ class TestNodeVPNWait:
         mocker.patch("os.path.exists", return_value=True)
         mocker.patch("os.unlink")
 
-        processes = node._wait_for_vpn()
+        node._wait_for_vpn()
 
-        assert len(processes) == 1
+        assert len(node.processes) == len(node.streams) == 1
 
     def test_wait_for_vpn_waits_in_loop(self, node, mocker):
         """Test VPN wait loop sleeps while waiting."""
@@ -848,9 +844,9 @@ class TestNodeVPNWait:
         mocker.patch("os.path.exists", return_value=True)
         mocker.patch("os.unlink")
 
-        processes = node._wait_for_vpn()
+        node._wait_for_vpn()
 
-        assert len(processes) == 1
+        assert len(node.processes) == len(node.streams) == 1
         mock_sleep.assert_called()
 
     def test_wait_for_vpn_retries_on_timeout(self, node, mocker):
@@ -886,9 +882,9 @@ class TestNodeVPNWait:
         mocker.patch("os.path.exists", return_value=True)
         mock_unlink = mocker.patch("os.unlink")
 
-        processes = node._wait_for_vpn()
+        node._wait_for_vpn()
 
-        assert len(processes) == 1
+        assert len(node.processes) == len(node.streams) == 1
         mock_proc1.kill.assert_called_once()
         # Verify credentials were cleaned up
         mock_unlink.assert_called()
@@ -1079,32 +1075,72 @@ class TestNodeStart:
         env = MockEnvironment(logs_path=str(logs_file))
         return Node(env=env, snapshot=NoOpSnapshotManager())
 
-    def test_start_returns_processes_and_streams(self, node, mocker):
-        mock_proc = MagicMock()
-        mock_proc.stdout = MagicMock()
-        mocker.patch.object(node, "_execution", return_value=mock_proc)
-        mocker.patch.object(node, "_consensus", return_value=mock_proc)
-        mocker.patch.object(node, "_validation", return_value=mock_proc)
-        mocker.patch.object(node, "_mev", return_value=mock_proc)
+    def test_start_runs_the_vpn_and_then_the_clients(self, node, mocker):
+        mocker.patch("staker.node.VPN", True)
+        vpn = MagicMock()
+        mocker.patch.object(
+            node, "_wait_for_vpn", side_effect=lambda: node._add_process(vpn, "xxx OPENVPN__ xxx")
+        )
+        clients = [
+            mocker.patch.object(node, name, return_value=MagicMock()).return_value
+            for name in ("_execution", "_consensus", "_validation", "_mev")
+        ]
 
         processes, streams = node._start()
 
-        assert len(processes) == 4
-        assert len(streams) == 4
+        prefixes = [
+            "xxx OPENVPN__ xxx",
+            "<<< EXECUTION >>>",
+            "[[[ CONSENSUS ]]]",
+            "(( _VALIDATION ))",
+            "+++ MEV_BOOST +++",
+        ]
+        assert [meta["process"] for meta in processes] == [vpn, *clients]
+        assert [meta["prefix"] for meta in processes] == prefixes
+        assert [stream.prefix for stream in streams] == prefixes
+        assert node.processes is processes
+        assert node.streams is streams
 
-    def test_start_assigns_prefixes_to_streams(self, node, mocker):
-        mock_proc = MagicMock()
-        mock_proc.stdout = MagicMock()
-        mocker.patch.object(node, "_execution", return_value=mock_proc)
-        mocker.patch.object(node, "_consensus", return_value=mock_proc)
-        mocker.patch.object(node, "_validation", return_value=mock_proc)
-        mocker.patch.object(node, "_mev", return_value=mock_proc)
+    @pytest.fixture
+    def stopping(self, node, mocker):
+        """Make every client end on SIGINT, and return what a signal's handler runs."""
+        mocker.patch("staker.node.exit", side_effect=SystemExit)
 
-        processes, _ = node._start()
+        def process():
+            process = MagicMock()
+            process.poll.return_value = None
+            process.stdout.readline.return_value = b""
+            process.send_signal.side_effect = lambda _: setattr(process.poll, "return_value", 0)
+            return process
 
-        prefixes = [p["prefix"] for p in processes]
-        assert "<<< EXECUTION >>>" in prefixes
-        assert "[[[ CONSENSUS ]]]" in prefixes
+        return SimpleNamespace(process=process, stop=lambda *_: node.stop())
+
+    def test_a_stop_during_the_start_reaches_the_running_clients(self, node, mocker, stopping):
+        """The beacon chain's start asks a server for a checkpoint, which can take a while."""
+        execution = stopping.process()
+        mocker.patch.object(node, "_execution", return_value=execution)
+        mocker.patch.object(node, "_consensus", side_effect=stopping.stop)
+
+        with pytest.raises(SystemExit):
+            node._start()
+
+        execution.send_signal.assert_called_once_with(signal.SIGINT)
+
+    def test_a_stop_during_the_vpn_wait_reaches_openvpn(self, node, mocker, stopping, tmp_path):
+        """On a host, a VPN left behind would keep all of its traffic."""
+        mocker.patch("staker.node.VPN", True)
+        creds = tmp_path / "creds"
+        creds.write_text("user\npass")
+        vpn = stopping.process()
+        mocker.patch.object(node, "_vpn", return_value=(vpn, str(creds)))
+        mocker.patch("staker.node.get_public_ip", return_value="192.0.2.1")
+        mocker.patch("staker.node.sleep", side_effect=stopping.stop)
+
+        with pytest.raises(SystemExit):
+            node._start()
+
+        vpn.send_signal.assert_called_once_with(signal.SIGINT)
+        assert not creds.exists()
 
 
 class TestNodeStreamLogs:

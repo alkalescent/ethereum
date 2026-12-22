@@ -313,42 +313,47 @@ class Node:
         if path and os.path.exists(path):
             os.unlink(path)
 
-    def _wait_for_vpn(self) -> list[ProcessMeta]:
+    def _add_process(self, process: subprocess.Popen[bytes], prefix: str) -> None:
+        """Manage a process as soon as it runs, so that a stop during the start reaches it.
+
+        Args:
+            process: The started process.
+            prefix: Log message prefix.
+        """
+        stdout = process.stdout
+        assert stdout is not None
+        self.processes.append({"process": process, "prefix": prefix})
+        self.streams.append(PrefixedStream(stdout, prefix))
+
+    def _wait_for_vpn(self) -> None:
         """Wait for VPN connection with timeout and retry.
 
         Attempts to connect to VPN, retrying indefinitely if the connection
         times out after VPN_TIMEOUT seconds.
-
-        Returns:
-            List containing the VPN process metadata.
         """
-        processes: list[ProcessMeta] = []
         start_ip = get_public_ip()
         vpn_connected = False
-        creds_path = None
 
         while not vpn_connected:
             vpn_process, creds_path = self._vpn()
-            processes.append({"process": vpn_process, "prefix": "xxx OPENVPN__ xxx"})
+            self._add_process(vpn_process, "xxx OPENVPN__ xxx")
             elapsed = 0
 
-            while start_ip == get_public_ip() and elapsed < VPN_TIMEOUT:
-                print("Waiting for VPN...")
-                sleep(VPN_TIMEOUT / 3)
-                elapsed += VPN_TIMEOUT / 3
+            try:
+                while start_ip == get_public_ip() and elapsed < VPN_TIMEOUT:
+                    print("Waiting for VPN...")
+                    sleep(VPN_TIMEOUT / 3)
+                    elapsed += VPN_TIMEOUT / 3
+                vpn_connected = start_ip != get_public_ip()
+            finally:
+                # OpenVPN has read them, or the next one gets its own
+                self._cleanup_creds(creds_path)
 
-            if start_ip == get_public_ip():
+            if not vpn_connected:
                 print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
                 vpn_process.kill()
-                processes.pop()
-                self._cleanup_creds(creds_path)
-            else:
-                vpn_connected = True
-
-        # Clean up creds file after VPN connects (OpenVPN has already read it)
-        self._cleanup_creds(creds_path)
-
-        return processes
+                self.processes.pop()
+                self.streams.pop()
 
     def _start(self) -> tuple[list[ProcessMeta], list[ProcessStream]]:
         """Start all node processes.
@@ -359,32 +364,21 @@ class Node:
         Returns:
             Tuple of (processes list, stdout streams list).
         """
-        processes: list[ProcessMeta] = []
+        self.processes = []
+        self.streams = []
+        self.runner_failed_at = None
 
         if VPN:
-            processes = self._wait_for_vpn()
-
-        processes += [
-            {"process": self._execution(), "prefix": "<<< EXECUTION >>>"},
-            {"process": self._consensus(), "prefix": "[[[ CONSENSUS ]]]"},
-        ]
+            self._wait_for_vpn()
+        self._add_process(self._execution(), "<<< EXECUTION >>>")
+        self._add_process(self._consensus(), "[[[ CONSENSUS ]]]")
         if self.validator_halted or os.path.exists(self.halt_file):
             self.validator_halted = True
             self._show_halt()
         else:
-            processes.append({"process": self._validation(), "prefix": VALIDATION_PREFIX})
-        processes.append({"process": self._mev(), "prefix": "+++ MEV_BOOST +++"})
-
-        streams: list[ProcessStream] = []
-        for meta in processes:
-            stdout = meta["process"].stdout
-            assert stdout is not None
-            streams.append(PrefixedStream(stdout, meta["prefix"]))
-
-        self.processes = processes
-        self.streams = streams
-        self.runner_failed_at = None
-        return processes, streams
+            self._add_process(self._validation(), VALIDATION_PREFIX)
+        self._add_process(self._mev(), "+++ MEV_BOOST +++")
+        return self.processes, self.streams
 
     def _signal_processes(self, sig: signal.Signals, prefix: str, *, hard: bool = True) -> None:
         """Send a signal to all managed processes that still run.
@@ -701,8 +695,10 @@ class Node:
         """Stop the node gracefully and exit.
 
         Handles graceful shutdown, creates final snapshot if draining,
-        then exits the process.
+        then exits the process. A second signal changes nothing.
         """
+        if self.kill_in_progress:
+            return
         self.kill_in_progress = True
         self._handle_gracefully(self.processes, hard=True)
         print("Node stopped")
