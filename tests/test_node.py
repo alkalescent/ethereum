@@ -6,7 +6,7 @@ import select
 import signal
 import subprocess
 import sys
-from itertools import chain
+from itertools import chain, repeat
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -67,6 +67,7 @@ def clock(mocker):
 
     def sleep(seconds):
         clock.now += seconds
+        assert clock.now < 10_000, "the wait has no end"
 
     def silent_select(_rlist, _wlist, _xlist, timeout):
         sleep(timeout)
@@ -325,23 +326,13 @@ class TestNodeErrorHandling:
         env = MockEnvironment(logs_path=str(logs_file))
         return Node(env=env, snapshot=NoOpSnapshotManager())
 
-    def test_interrupt_on_error_detects_backfill_failure(self, node, mocker):
-        mock_interrupt = mocker.patch.object(node, "_interrupt")
-
+    def test_finds_a_backfill_failure(self, node):
         logs = ["Normal log", "Beacon backfilling failed error", "Another log"]
-        result = node._interrupt_on_error(logs)
 
-        assert result is True
-        mock_interrupt.assert_called_once_with(hard=False)
+        assert node._backfilling_failed(logs) is True
 
-    def test_interrupt_on_error_ignores_normal_logs(self, node, mocker):
-        mock_interrupt = mocker.patch.object(node, "_interrupt")
-
-        logs = ["Normal log", "Everything OK", None]
-        result = node._interrupt_on_error(logs)
-
-        assert result is False
-        mock_interrupt.assert_not_called()
+    def test_ignores_normal_logs(self, node):
+        assert node._backfilling_failed(["Normal log", "Everything OK", None]) is False
 
 
 class TestNodeValidatorRestart:
@@ -515,26 +506,6 @@ class TestNodeValidatorRestart:
         restart.assert_called_once_with()
         start.assert_called_once()
         handle.assert_not_called()
-
-    @pytest.mark.parametrize("stopping", ["snapshot", "backfill"])
-    def test_run_leaves_the_validator_while_the_node_stops(self, node, mocker, clock, stopping):
-        mocker.patch.object(node.snapshot, "backup")
-        mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mocker.patch.object(node.snapshot, "is_older_than", return_value=stopping == "snapshot")
-        mocker.patch.object(node, "_start", return_value=([], []))
-        mocker.patch("staker.node.select.select", side_effect=[([], [], []), KeyboardInterrupt])
-        mocker.patch.object(node, "_interrupt")
-        logs = ["[[[ CONSENSUS ]]] Beacon backfilling failed"] if stopping == "backfill" else [None]
-        mocker.patch.object(node, "_stream_logs", return_value=logs)
-        mocker.patch.object(node, "_any_process_is_dead", return_value=False)
-        restart = mocker.patch.object(node, "_restart_validator")
-        node.runner_failed_at = 1000.0 - VALIDATOR_RESTART_WAIT
-
-        with pytest.raises(KeyboardInterrupt):
-            node.run()
-
-        node._interrupt.assert_called_once_with(hard=False)
-        restart.assert_not_called()
 
     @pytest.fixture
     def clients(self, node, mocker):
@@ -961,27 +932,34 @@ class TestNodeRun:
         terminate.assert_called_once()
         start.assert_not_called()
 
-    def test_run_pauses_for_old_snapshot(self, node, mocker):
-        """Test run loop pauses when backup is old."""
-        mocker.patch.object(node.snapshot, "backup", return_value={"SnapshotId": "old"})
+    @pytest.mark.parametrize("cause", ["snapshot", "backfill"])
+    def test_a_restart_that_the_node_needs_waits_for_no_client(self, node, mocker, clock, cause):
+        """A client that ignores the interrupt gets the next signal after KILL_TIME."""
+        signals = []
+
+        def receive(sig):
+            signals.append((sig, clock.now))
+            if sig == signal.SIGTERM:
+                client.poll.return_value = 0
+
+        client = MagicMock()
+        client.poll.return_value = None
+        client.send_signal.side_effect = receive
+        node._add_process(client, "[[[ CONSENSUS ]]]")
+        node.runner_failed_at = clock.now - VALIDATOR_RESTART_WAIT
+        clients = (node.processes, node.streams)
+        logs = ["[[[ CONSENSUS ]]] Beacon backfilling failed"] if cause == "backfill" else []
         mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mocker.patch.object(node, "_start", return_value=([], []))
-
-        # Snapshot is old - triggers pause
-        mocker.patch.object(node.snapshot, "is_older_than", return_value=True)
-        mock_interrupt = mocker.patch.object(node, "_interrupt")
-
-        # select returns empty, then logs are processed, then a process dies
-        mocker.patch("staker.node.select.select", side_effect=[([], [], [])])
-        mocker.patch.object(node, "_stream_logs", return_value=[])
-        mocker.patch.object(node, "_interrupt_on_error", return_value=False)
-        mocker.patch.object(node, "_any_process_is_dead", return_value=True)
-        mocker.patch.object(node, "_handle_gracefully", side_effect=KeyboardInterrupt)
+        mocker.patch.object(node.snapshot, "is_older_than", return_value=cause == "snapshot")
+        mocker.patch.object(node, "_start", side_effect=[clients, KeyboardInterrupt])
+        mocker.patch.object(node, "_stream_logs", side_effect=chain([logs], repeat([])))
+        restart = mocker.patch.object(node, "_restart_validator")
 
         with pytest.raises(KeyboardInterrupt):
             node.run()
 
-        mock_interrupt.assert_called_with(hard=False)
+        assert signals == [(signal.SIGINT, 1001.0), (signal.SIGTERM, 1001.0 + KILL_TIME)]
+        restart.assert_not_called()
 
 
 class TestNodeVPNWait:

@@ -406,7 +406,8 @@ class Node:
             hard: If False and kill_in_progress, skip signaling.
         """
         if hard or not self.kill_in_progress:
-            # Before the message, which waits if nobody reads the node's output
+            # Before the message, which waits if nobody reads the node's output. No client
+            # leaves processes of its own behind, so there is no group to signal.
             for meta in self.processes:
                 meta["process"].send_signal(sig)
             print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
@@ -486,20 +487,16 @@ class Node:
             for line in stream.read_lines()
         ]
 
-    def _interrupt_on_error(self, logs: list[str | None]) -> bool:
-        """Check for known error conditions and interrupt if found.
+    def _backfilling_failed(self, logs: list[str | None]) -> bool:
+        """Check whether the beacon chain has reported that its backfilling failed.
 
         Args:
             logs: List of log lines to check.
 
         Returns:
-            True if an error was detected and interrupt sent.
+            True if a line reports it.
         """
-        for log in logs:
-            if log and "Beacon backfilling failed" in log:
-                self._interrupt(hard=False)
-                return True
-        return False
+        return any(log and "Beacon backfilling failed" in log for log in logs)
 
     def _halt_on_doppelganger(self, logs: list[str | None]) -> bool:
         """Halt the validator when its doppelganger check has failed.
@@ -663,7 +660,8 @@ class Node:
     def _handle_gracefully(self, *, hard: bool) -> bool:
         """Stop all processes with SIGINT, then SIGTERM, then SIGKILL.
 
-        Each signal gets KILL_TIME to work before the next one.
+        Each signal gets KILL_TIME to work before the next one. All processes get it at
+        once: in turn, they could take longer than ECS_CONTAINER_STOP_TIMEOUT allows.
 
         Args:
             hard: Whether this is a hard stop (ignores kill_in_progress).
@@ -697,26 +695,22 @@ class Node:
             self.relays = self.booster.get_relays()
             processes, streams = self._start()
             started_at = time()
-            sent_interrupt = False
-            error_interrupt = False
 
             while True:
                 # The checks below also run while no client writes anything
-                rstreams = self._ready_streams(streams, timeout=1)
-                backup_is_recent = not self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS)
-                if not backup_is_recent and not sent_interrupt:
+                logs = self._stream_logs(self._ready_streams(streams, timeout=1))
+                check_failed = self._halt_on_doppelganger(logs)
+                if self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS):
                     print("Pausing node to initiate snapshot.")
-                    self._interrupt(hard=False)
-                    sent_interrupt = True
-
-                logs = self._stream_logs(rstreams)
-                error_interrupt = self._interrupt_on_error(logs) or error_interrupt
-                if self._halt_on_doppelganger(logs):
+                    break
+                if self._backfilling_failed(logs):
+                    break
+                if check_failed:
                     self._restart_validator()
                 elif self.validator_halted:
                     if time() - self.halt_shown_at >= EPOCH:
                         self._show_halt()
-                elif not (sent_interrupt or error_interrupt):
+                else:
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(processes):
                     break
@@ -726,7 +720,7 @@ class Node:
                 # The old validator and a new one could sign the same duties
                 print("A client is still running after SIGKILL, so no new one starts...")
             if uptime < RESTART_WAIT:
-                print(f"A client ended soon after the start, restarting in {RESTART_WAIT}s...")
+                print(f"The start was not long ago, restarting in {RESTART_WAIT}s...")
                 sleep(RESTART_WAIT)
 
     def stop(self) -> None:
