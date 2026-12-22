@@ -234,7 +234,7 @@ class TestNodeErrorHandling:
     """Tests for Node error detection."""
 
     def test_finds_a_backfill_failure(self, node):
-        logs = ["Normal log", "Beacon backfilling failed error", "Another log"]
+        logs = ["Normal log", "ERROR Beacon backfilling failed", "Another log"]
 
         assert node._backfilling_failed(logs) is True
 
@@ -847,9 +847,9 @@ class TestNodeRun:
         client = MagicMock()
         client.poll.return_value = None
         client.send_signal.side_effect = receive
-        node._add_process(client, "[[[ CONSENSUS ]]]")
+        node._add_process(client, "<<< EXECUTION >>>")
         node.runner_failed_at = clock.now - VALIDATOR_RESTART_WAIT
-        logs = ["[[[ CONSENSUS ]]] Beacon backfilling failed"] if cause == "backfill" else []
+        logs = ["<<< EXECUTION >>> Beacon backfilling failed"] if cause == "backfill" else []
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node.snapshot, "is_older_than", return_value=cause == "snapshot")
         mocker.patch.object(node, "_start", side_effect=[None, KeyboardInterrupt])

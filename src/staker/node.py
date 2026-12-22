@@ -435,7 +435,7 @@ class Node:
         ]
 
     def _backfilling_failed(self, logs: list[str | None]) -> bool:
-        """Check whether the beacon chain has reported that its backfilling failed.
+        """Check whether Geth has reported that its beacon backfilling failed.
 
         Args:
             logs: List of log lines to check.

@@ -32,7 +32,7 @@ class TestLocalEnvironment:
         env = LocalEnvironment()
         assert env.get_logs_path() == f"{folder}/ethereum/logs.txt"
 
-    def test_data_prefix_is_home(self):
+    def test_data_prefix(self):
         env = LocalEnvironment()
         assert env.get_data_prefix() == "/mnt/ebs"
 

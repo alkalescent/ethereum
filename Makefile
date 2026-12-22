@@ -61,7 +61,7 @@ clean:
 	rm -rf .venv .pytest_cache __pycache__ .ruff_cache
 	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
-# Delete the ethereum db
+# Delete the chain data of Prysm, and of Geth on mainnet (Hoodi's is in ~/.ethereum/hoodi)
 nuke:
 	sudo rm -rf ~/.ethereum/geth/chaindata
 	sudo rm -rf ~/.eth2/beaconchaindata
