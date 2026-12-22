@@ -4,7 +4,10 @@ This module provides abstractions for runtime-specific configurations,
 allowing the same code to run on AWS or locally with appropriate settings.
 """
 
+import os
 from abc import ABC, abstractmethod
+
+from staker.config import DOCKER
 
 
 class Environment(ABC):
@@ -92,8 +95,9 @@ class LocalEnvironment(Environment):
     """Runtime environment for local development."""
 
     def get_logs_path(self) -> str:
-        """Get logs path for local environment."""
-        return "/mnt/ebs/ethereum/logs.txt"
+        """Get logs path for local environment. The container's prefix is the home folder."""
+        prefix = self.get_data_prefix() if DOCKER else os.path.expanduser("~")
+        return f"{prefix}/ethereum/logs.txt"
 
     def get_data_prefix(self) -> str:
         """Get data prefix for local environment."""
