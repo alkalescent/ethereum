@@ -20,10 +20,6 @@ class TestAWSEnvironment:
         env = AWSEnvironment()
         assert env.use_colored_logs() is False
 
-    def test_manages_snapshots(self):
-        env = AWSEnvironment()
-        assert env.should_manage_snapshots() is True
-
 
 class TestLocalEnvironment:
     """Tests for LocalEnvironment."""
@@ -43,7 +39,3 @@ class TestLocalEnvironment:
     def test_uses_colored_logs(self):
         env = LocalEnvironment()
         assert env.use_colored_logs() is True
-
-    def test_no_snapshot_management(self):
-        env = LocalEnvironment()
-        assert env.should_manage_snapshots() is False

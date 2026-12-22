@@ -44,15 +44,6 @@ class Environment(ABC):
         """
         ...
 
-    @abstractmethod
-    def should_manage_snapshots(self) -> bool:
-        """Whether to manage EBS snapshots.
-
-        Returns:
-            True if snapshot management is enabled.
-        """
-        ...
-
 
 class AWSEnvironment(Environment):
     """Runtime environment for AWS ECS containers."""
@@ -68,10 +59,6 @@ class AWSEnvironment(Environment):
     def use_colored_logs(self) -> bool:
         """AWS uses plain logs for CloudWatch."""
         return False
-
-    def should_manage_snapshots(self) -> bool:
-        """AWS environment manages EBS snapshots."""
-        return True
 
 
 class LocalEnvironment(Environment):
@@ -89,7 +76,3 @@ class LocalEnvironment(Environment):
     def use_colored_logs(self) -> bool:
         """Local environment uses colored logs."""
         return True
-
-    def should_manage_snapshots(self) -> bool:
-        """Local environment doesn't manage snapshots."""
-        return False

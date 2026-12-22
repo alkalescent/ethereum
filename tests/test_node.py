@@ -28,12 +28,10 @@ class MockEnvironment(Environment):
         logs_path: str = "/tmp/test.log",
         data_prefix: str = "/tmp",
         colored: bool = True,
-        snapshots: bool = False,
     ) -> None:
         self._logs_path = logs_path
         self._data_prefix = data_prefix
         self._colored = colored
-        self._snapshots = snapshots
 
     def get_logs_path(self) -> str:
         return self._logs_path
@@ -43,9 +41,6 @@ class MockEnvironment(Environment):
 
     def use_colored_logs(self) -> bool:
         return self._colored
-
-    def should_manage_snapshots(self) -> bool:
-        return self._snapshots
 
 
 def ended_output(output: bytes = b""):
@@ -787,7 +782,6 @@ time.sleep(60)
     def test_stop_creates_snapshot_if_draining(self, node, mocker):
         """Test draining logic creates snapshot."""
         mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
         mocker.patch.object(node.snapshot, "force_create")
         mocker.patch.object(node.snapshot, "update")
@@ -799,7 +793,6 @@ time.sleep(60)
     def test_stop_skips_the_snapshot_of_a_stale_instance(self, node, mocker):
         node.terminating = True
         mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
         force_create = mocker.patch.object(node.snapshot, "force_create")
 
@@ -810,7 +803,6 @@ time.sleep(60)
     def test_stop_skips_snapshot_if_not_draining(self, node, mocker):
         """Test draining logic skip."""
         mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=False)
         mocker.patch.object(node.snapshot, "force_create")
 
@@ -913,7 +905,6 @@ class TestNodeRun:
 
     def test_run_checks_snapshot_update(self, node, mocker):
         """Test run checks snapshot update on start."""
-        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mock_update = mocker.patch.object(node.snapshot, "update", return_value=False)
         mocker.patch.object(node.snapshot, "backup", side_effect=KeyboardInterrupt)
 
@@ -923,7 +914,6 @@ class TestNodeRun:
         mock_update.assert_called_once()
 
     def test_a_stale_instance_terminates_and_starts_no_client(self, node, mocker):
-        mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "update", return_value=True)
         terminate = mocker.patch.object(node.snapshot, "terminate")
         # Stands for the shutdown's SIGTERM, which ends the wait

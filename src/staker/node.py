@@ -632,14 +632,12 @@ class Node:
         Manages snapshot updates, starts all processes, monitors output,
         and handles restarts when needed.
         """
-        if self.env.should_manage_snapshots():
-            terminate = self.snapshot.update()
-            if terminate:
-                self.terminating = True
-                self.snapshot.terminate()
-                while self.terminating:
-                    print("Waiting for stale EC2 instance to terminate...")
-                    sleep(5)
+        if self.snapshot.update():
+            self.terminating = True
+            self.snapshot.terminate()
+            while self.terminating:
+                print("Waiting for stale EC2 instance to terminate...")
+                sleep(5)
 
         while True:
             self.most_recent = self.snapshot.backup()
@@ -679,11 +677,7 @@ class Node:
         self.kill_in_progress = True
         stopped = self._handle_gracefully()
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
-        if (
-            self.env.should_manage_snapshots()
-            and self.snapshot.instance_is_draining()
-            and not self.terminating
-        ):
+        if self.snapshot.instance_is_draining() and not self.terminating:
             self.snapshot.force_create()
             self.snapshot.update()
 
