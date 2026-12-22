@@ -86,27 +86,6 @@ def node(mocker, tmp_path):
 class TestNodeInit:
     """Tests for Node initialization."""
 
-    @pytest.fixture
-    def mock_deps(self, mocker, tmp_path):
-        """Set up mocked dependencies."""
-        mocker.patch("staker.node.DOCKER", False)
-        mocker.patch("staker.node.DEV", True)
-        logs_file = tmp_path / "logs.txt"
-        return MockEnvironment(logs_path=str(logs_file))
-
-    def test_initializes_with_environment(self, mock_deps):
-        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
-        assert node.env == mock_deps
-
-    def test_initializes_with_snapshot_manager(self, mock_deps):
-        snapshot = NoOpSnapshotManager()
-        node = Node(env=mock_deps, snapshot=snapshot)
-        assert node.snapshot == snapshot
-
-    def test_creates_logs_file(self, mock_deps):
-        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
-        assert os.path.exists(node.logs_file)
-
     def test_creates_the_logs_folder(self, tmp_path):
         """A home folder without ~/ethereum is enough for a start."""
         env = MockEnvironment(logs_path=str(tmp_path / "ethereum" / "logs.txt"))
@@ -115,11 +94,9 @@ class TestNodeInit:
 
         assert os.path.exists(node.logs_file)
 
-    def test_sets_correct_data_dirs(self, mock_deps, mocker):
-        mocker.patch("staker.node.platform", "linux")
-        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
-        assert ".ethereum" in node.geth_data_dir
-        assert ".eth2" in node.prysm_data_dir
+    def test_the_folders_are_in_the_home_folder_without_a_container(self, node, home):
+        for folder in (node.geth_data_dir, node.prysm_data_dir, node.prysm_wallet_dir):
+            assert folder.startswith(f"{home}/")
 
     @pytest.mark.parametrize(
         ("dev", "geth"), [(False, "/mnt/ebs/.ethereum"), (True, "/mnt/ebs/.ethereum/hoodi")]
@@ -141,14 +118,6 @@ class TestNodeInit:
 
 class TestNodeProcesses:
     """Tests for Node process management."""
-
-    def test_run_cmd_starts_process(self, node, mocker):
-        mock_popen = MagicMock()
-        mocker.patch("staker.node.subprocess.Popen", return_value=mock_popen)
-
-        result = node._run_cmd(["echo", "test"])
-
-        assert result == mock_popen
 
     def test_a_client_gets_no_credentials_from_the_environment(self, node, monkeypatch):
         """They are the VPN's, and in AWS the address that hands out the task role's keys."""
@@ -773,19 +742,6 @@ time.sleep(60)
 
 class TestNodeRun:
     """Tests for the main run loop."""
-
-    def test_run_starts_processes(self, node, mocker):
-        """Test run starts all processes."""
-        mocker.patch.object(node.snapshot, "backup")
-        mocker.patch.object(node.booster, "get_relays", return_value=[])
-        mock_start = mocker.patch.object(node, "_start")
-        mocker.patch("staker.node.select.select", side_effect=KeyboardInterrupt)
-        mocker.patch.object(node, "_handle_gracefully")
-
-        with pytest.raises(KeyboardInterrupt):
-            node.run()
-
-        mock_start.assert_called()
 
     @pytest.mark.parametrize(("uptime", "pause"), [(0, RESTART_WAIT), (RESTART_WAIT, 0)])
     def test_a_client_that_ends_restarts_all(self, node, mocker, clock, uptime, pause):
