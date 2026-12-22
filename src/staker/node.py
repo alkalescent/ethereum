@@ -597,8 +597,8 @@ class Node:
                 break
         else:
             # A stuck disk can keep a killed process alive, and a new validator beside it
-            # could sign the same duties.
-            print("The validator is still running after SIGKILL, trying again later...")
+            # could sign the same duties. The node restarts as soon as it has ended.
+            print("The validator is still running after SIGKILL, so no new one starts...")
             self.runner_failed_at = monotonic()
             return
         self.runner_failed_at = None

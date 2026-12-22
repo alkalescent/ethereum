@@ -446,9 +446,13 @@ class TestNodeValidatorRestart:
         assert old.send_signal.call_args_list == [call(signal.SIGINT), call(signal.SIGKILL)]
         assert clock.now == 1000.0 + KILL_TIME
 
-    def test_restart_waits_again_for_a_validator_that_outlasts_sigkill(self, node, mocker, clock):
-        """It gets no successor beside it, and the node doesn't hang on its output."""
+    @pytest.mark.parametrize("halted", [False, True])
+    def test_a_validator_that_outlasts_sigkill_gets_no_successor(
+        self, node, mocker, clock, capsys, halted
+    ):
+        """The node doesn't hang on its output, and says what is true for a halted one too."""
         self._running(node)
+        node.validator_halted = halted
         processes = list(node.processes)
         start = mocker.patch.object(node, "_validation", return_value=MagicMock())
 
@@ -457,6 +461,7 @@ class TestNodeValidatorRestart:
         start.assert_not_called()
         assert node.processes == processes
         assert node.runner_failed_at == clock.now == 1000.0 + 2 * KILL_TIME
+        assert "running after SIGKILL, so no new one starts" in capsys.readouterr().out
 
     def test_restart_goes_on_when_the_validator_already_exited(self, node, mocker, clock):
         self._running(node)
