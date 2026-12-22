@@ -6,7 +6,6 @@ consensus, validation, and MEV-boost processes for an Ethereum staking node.
 
 from __future__ import annotations
 
-import logging
 import os
 import select
 import signal
@@ -154,6 +153,7 @@ class Node:
         # nothing can mount the keys without it.
         self.halt_file = f"{os.path.dirname(self.prysm_wallet_dir)}/HALTED"
         self.validator_halted = False
+        self.unsaved_halt: str | None = None
         self.halt_shown_at = 0.0
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
@@ -389,8 +389,7 @@ class Node:
             self._wait_for_vpn()
         self._add_process(self._execution(), "<<< EXECUTION >>>")
         self._add_process(self._consensus(), "[[[ CONSENSUS ]]]")
-        if self.validator_halted or os.path.exists(self.halt_file):
-            self.validator_halted = True
+        if self._is_halted():
             self._show_halt()
         else:
             self._add_process(self._validation(), VALIDATION_PREFIX)
@@ -520,19 +519,31 @@ class Node:
                 and DOPPELGANGER_FAILURE in log
             ):
                 self.validator_halted = True
-                try:
-                    with open(self.halt_file, "w") as file:
-                        file.write(f"{log}\n")
-                except OSError as e:
-                    # The halt then lasts only as long as this process
-                    logging.exception(e)
+                self.unsaved_halt = log
                 self._show_halt()
                 return True
         return False
 
+    def _is_halted(self) -> bool:
+        """Say if the validator must stay off. A halt_file made by hand counts too."""
+        self.validator_halted = self.validator_halted or os.path.exists(self.halt_file)
+        return self.validator_halted
+
     def _show_halt(self) -> None:
-        """Say that the validator is halted, and how to end the halt."""
+        """Say that the validator is halted, and how to end the halt.
+
+        The run loop does this every epoch. So a halt that could not be saved, as on a
+        full disk, is saved as soon as that works.
+        """
         self.halt_shown_at = time()
+        if self.unsaved_halt:
+            try:
+                with open(self.halt_file, "w") as file:
+                    file.write(f"{self.unsaved_halt}\n")
+                self.unsaved_halt = None
+            except OSError as e:
+                failure = f"Could not write {self.halt_file}, so a restart would end the halt: {e}"
+                print(Text(failure, style="bright_red"))
         print(
             "[bright_red]VALIDATOR HALTED: its doppelganger check failed, so another "
             "validator may be running with the same keys. Make sure that none is, delete "
@@ -578,7 +589,7 @@ class Node:
         )
         old = self.processes[index]
         process = old["process"]
-        print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
+        print(f"{'Stopping' if self._is_halted() else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
             process.send_signal(sig)
             if self._wait_for_exit([old], [self.streams[index]]):
@@ -590,7 +601,7 @@ class Node:
             self.runner_failed_at = time()
             return
         self.runner_failed_at = None
-        if self.validator_halted:
+        if self._is_halted():
             del self.processes[index], self.streams[index]
             return
 

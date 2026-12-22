@@ -584,15 +584,39 @@ class TestNodeValidatorRestart:
 
         clients.validation.assert_called_once_with()
 
-    def test_halt_holds_when_its_file_cannot_be_written(self, node, mocker, clients):
-        """With no folder to write in, the halt still lasts as long as the process."""
-        mock_log = mocker.patch("staker.node.logging.exception")
-
+    def test_a_halt_holds_until_its_file_can_be_written(self, node, clients, capsys):
+        """The folder is missing at first, as if the disk were full."""
         assert node._halt_on_doppelganger([None, self.DOPPELGANGER]) is True
         node._start()
 
-        mock_log.assert_called_once()
         clients.validation.assert_not_called()
+        assert capsys.readouterr().out.count("Could not write") == 2
+
+        # The run loop does this once an epoch
+        os.makedirs(os.path.dirname(node.halt_file))
+        node._show_halt()
+
+        with open(node.halt_file) as file:
+            assert file.read() == f"{self.DOPPELGANGER}\n"
+
+        # A person ends the halt before the node restarts
+        os.remove(node.halt_file)
+        node._show_halt()
+
+        assert not os.path.exists(node.halt_file)
+
+    def test_a_halt_file_made_by_hand_keeps_a_restart_from_starting_the_validator(
+        self, node, mocker, clock, clients
+    ):
+        self._running(node)
+        node.processes[2]["process"].poll.return_value = 0
+        os.makedirs(os.path.dirname(node.halt_file))
+        open(node.halt_file, "w").close()
+
+        node._restart_validator()
+
+        clients.validation.assert_not_called()
+        assert len(node.processes) == len(node.streams) == 3
 
     def test_output_drained_from_a_stopped_validator_can_halt_it(self, node, mocker):
         """The last lines of a validator that a restart stops are checked as well."""
