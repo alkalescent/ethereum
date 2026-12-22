@@ -1,7 +1,9 @@
 """Tests for the Node orchestrator."""
 
 import os
+import select
 import signal
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -911,6 +913,22 @@ class TestNodeStreamLogs:
         assert len(result) == 2
         assert "PRE1 log1" in result
         assert "PRE2 log2" in result
+
+    def test_stream_logs_reads_a_whole_burst_from_a_quiet_process(self, node):
+        """Lines written at once are all read while the process stays up and silent."""
+        code = "import time; print('one\\ntwo\\nthree', flush=True); time.sleep(60)"
+        process = node._run_cmd([sys.executable, "-c", code])
+        stream = PrefixedStream(process.stdout, "PREFIX")
+        logs = []
+        try:
+            while len(logs) < 3 and select.select([stream], [], [], 10)[0]:
+                logs += node._stream_logs([stream])
+        finally:
+            process.kill()
+            process.wait()
+            process.stdout.close()
+
+        assert logs == ["PREFIX one", "PREFIX two", "PREFIX three"]
 
     def test_squeeze_logs_drains_all_output(self, node, mocker):
         mock_stream = MagicMock()

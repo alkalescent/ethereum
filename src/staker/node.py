@@ -145,8 +145,11 @@ class Node:
             The subprocess.Popen handle.
         """
         print(f"Running cmd: {' '.join(cmd)}")
+        # select() sees the pipe, and a buffer would take a whole burst of lines out of it
+        # for one readline(), so the rest would wait there until the process writes again.
         process = subprocess.Popen(
             cmd,
+            bufsize=0,
             shell=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
