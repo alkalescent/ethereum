@@ -24,6 +24,7 @@ from staker.config import (
     AWS,
     DEV,
     DOCKER,
+    EPOCH,
     ETH_ADDR,
     KILL_TIME,
     SNAPSHOT_DAYS,
@@ -44,6 +45,8 @@ print = console.print
 VALIDATION_PREFIX = "(( _VALIDATION ))"
 # Prysm's validator logs this when its startup checks fail, then stays up without validating.
 RUNNER_FAILURE = "Could not create validator runner"
+# The cause it gives when another validator signed with the same keys, or may have.
+DOPPELGANGER_FAILURE = "doppelganger check"
 
 
 @runtime_checkable
@@ -129,6 +132,11 @@ class Node:
         self.streams: list[ProcessStream] = []
         self.relays: list[str] = []
         self.runner_failed_at: float | None = None
+        # The validator stays off while this file exists. It is beside the wallet, so
+        # nothing can mount the keys without it.
+        self.halt_file = f"{os.path.dirname(self.prysm_wallet_dir)}/HALTED"
+        self.validator_halted = False
+        self.halt_shown_at = 0.0
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
@@ -344,7 +352,7 @@ class Node:
         """Start all node processes.
 
         Optionally connects to VPN first, then starts execution, consensus,
-        validation, and MEV-boost processes.
+        validation, and MEV-boost processes. A halted validator stays off.
 
         Returns:
             Tuple of (processes list, stdout streams list).
@@ -357,9 +365,13 @@ class Node:
         processes += [
             {"process": self._execution(), "prefix": "<<< EXECUTION >>>"},
             {"process": self._consensus(), "prefix": "[[[ CONSENSUS ]]]"},
-            {"process": self._validation(), "prefix": VALIDATION_PREFIX},
-            {"process": self._mev(), "prefix": "+++ MEV_BOOST +++"},
         ]
+        if self.validator_halted or os.path.exists(self.halt_file):
+            self.validator_halted = True
+            self._show_halt()
+        else:
+            processes.append({"process": self._validation(), "prefix": VALIDATION_PREFIX})
+        processes.append({"process": self._mev(), "prefix": "+++ MEV_BOOST +++"})
 
         streams: list[ProcessStream] = []
         for meta in processes:
@@ -434,6 +446,9 @@ class Node:
     def _squeeze_logs(self, processes: list[ProcessMeta]) -> None:
         """Drain remaining output from all processes.
 
+        The run loop never sees these lines, so a failed doppelganger check is looked
+        for here as well.
+
         Args:
             processes: List of process metadata dicts.
         """
@@ -441,7 +456,7 @@ class Node:
             stream = meta["process"].stdout
             assert stream is not None
             for line in iter(stream.readline, b""):
-                self._print_line(meta["prefix"], line)
+                self._halt_on_doppelganger([self._print_line(meta["prefix"], line)])
 
     def _interrupt_on_error(self, logs: list[str | None]) -> bool:
         """Check for known error conditions and interrupt if found.
@@ -458,14 +473,55 @@ class Node:
                 return True
         return False
 
+    def _halt_on_doppelganger(self, logs: list[str | None]) -> bool:
+        """Halt the validator when its doppelganger check has failed.
+
+        The check fails when another validator has signed with the same keys in the last
+        three epochs. A new check passes as soon as the other one has been quiet for as
+        long, and if that one then signs again, the two get the keys slashed. So the
+        validator stays off until a person has deleted halt_file and restarted the node.
+
+        Args:
+            logs: List of log lines to check.
+
+        Returns:
+            True if a line reports a failed check.
+        """
+        for log in logs:
+            if (
+                log
+                and log.startswith(VALIDATION_PREFIX)
+                and RUNNER_FAILURE in log
+                and DOPPELGANGER_FAILURE in log
+            ):
+                self.validator_halted = True
+                try:
+                    with open(self.halt_file, "w") as file:
+                        file.write(f"{log}\n")
+                except OSError as e:
+                    # The halt then lasts only as long as this process
+                    logging.exception(e)
+                self._show_halt()
+                return True
+        return False
+
+    def _show_halt(self) -> None:
+        """Say that the validator is halted, and how to end the halt."""
+        self.halt_shown_at = time()
+        print(
+            "[bright_red]VALIDATOR HALTED: its doppelganger check failed, so another "
+            "validator may be running with the same keys. Make sure that none is, delete "
+            f"{self.halt_file}, and restart the node.[/bright_red]"
+        )
+
     def _restart_stuck_validator(self, logs: list[str | None]) -> bool:
         """Restart the validator once it has sat idle long enough after a failed start.
 
-        When a startup check fails (the doppelganger check among them), Prysm's
-        validator logs RUNNER_FAILURE and stays up without validating or retrying,
-        so no process dies and the node never restarts it. The doppelganger check
-        reads the current epoch and the two before it, so the restart waits
-        VALIDATOR_RESTART_WAIT seconds for that window to pass.
+        When a startup check fails, Prysm's validator logs RUNNER_FAILURE and stays up
+        without validating or retrying, so no process dies and the node never restarts
+        it. A failed doppelganger check halts the validator instead. That check reads
+        the current epoch and the two before it, so the restart waits
+        VALIDATOR_RESTART_WAIT seconds for the old validator's last ones to pass.
 
         Args:
             logs: List of log lines to check.
@@ -485,18 +541,19 @@ class Node:
         return True
 
     def _restart_validator(self) -> None:
-        """Stop the validator and start a new one while the other processes keep running.
+        """Stop the validator, and start a new one unless it is halted.
 
-        Sends SIGINT, waits for KILL_TIME, then sends SIGKILL if needed. The new
-        process and its stream take the old ones' places in self.processes and
-        self.streams, the lists the run loop reads.
+        The other processes keep running. Sends SIGINT, waits for KILL_TIME, then sends
+        SIGKILL if needed. The new process and its stream take the old ones' places in
+        self.processes and self.streams, the lists the run loop reads. A halted
+        validator only leaves them.
         """
         index = next(
             i for i, meta in enumerate(self.processes) if meta["prefix"] == VALIDATION_PREFIX
         )
         old = self.processes[index]
         process = old["process"]
-        print("Restarting the validator...")
+        print(f"{'Stopping' if self.validator_halted else 'Restarting'} the validator...")
         for sig in (signal.SIGINT, signal.SIGKILL):
             try:
                 os.kill(process.pid, sig)
@@ -508,13 +565,16 @@ class Node:
             if process.poll() is not None:
                 break
         self._squeeze_logs([old])
+        self.runner_failed_at = None
+        if self.validator_halted:
+            del self.processes[index], self.streams[index]
+            return
 
         new = self._validation()
         stdout = new.stdout
         assert stdout is not None
         self.processes[index] = {"process": new, "prefix": VALIDATION_PREFIX}
         self.streams[index] = PrefixedStream(stdout, VALIDATION_PREFIX)
-        self.runner_failed_at = None
 
     def _poll_processes(self, processes: list[ProcessMeta]):
         """Generate poll results for all processes.
@@ -607,7 +667,12 @@ class Node:
 
                 logs = self._stream_logs(rstreams)
                 error_interrupt = self._interrupt_on_error(logs) or error_interrupt
-                if not (sent_interrupt or error_interrupt):
+                if self._halt_on_doppelganger(logs):
+                    self._restart_validator()
+                elif self.validator_halted:
+                    if time() - self.halt_shown_at >= EPOCH:
+                        self._show_halt()
+                elif not (sent_interrupt or error_interrupt):
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(processes):
                     break

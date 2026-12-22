@@ -44,6 +44,13 @@ class MockEnvironment(Environment):
         return self._manage_snapshots
 
 
+@pytest.fixture(autouse=True)
+def home(mocker, tmp_path):
+    """Give every test an empty home folder, so none reads or halts a real validator's."""
+    mocker.patch("staker.node.home_dir", str(tmp_path))
+    return tmp_path
+
+
 @pytest.fixture
 def mock_env():
     """Provide a mock environment for tests."""
