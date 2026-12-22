@@ -126,6 +126,18 @@ class TestNodeProcesses:
 
         assert result == mock_popen
 
+    def test_a_client_gets_no_credentials_from_the_environment(self, node, monkeypatch):
+        """They are the VPN's, and in AWS the address that hands out the task role's keys."""
+        monkeypatch.setenv("VPN_USER", "user")
+        monkeypatch.setenv("VPN_PASS", "pass")
+        monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/id")
+
+        process = node._run_cmd([sys.executable, "-c", "import os; print(*os.environ)"])
+        names = process.communicate()[0].decode().split()
+
+        assert "PATH" in names
+        assert not [name for name in names if name.startswith(("VPN_", "AWS_"))]
+
     def test_signal_processes_signals_only_running_ones(self, node, mocker):
         """A process that has ended gives its ID back, and another one can get it."""
         ended = subprocess.Popen([sys.executable, "-c", ""])

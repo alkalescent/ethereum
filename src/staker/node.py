@@ -163,11 +163,15 @@ class Node:
             The subprocess.Popen handle.
         """
         print(f"Running cmd: {' '.join(cmd)}")
+        # The VPN's password and, in AWS, the address of the task role's keys
+        secrets = ("VPN_", "AWS_")
+        env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
         # select() sees the pipe, and a buffer would take a whole burst of lines out of it
         # for one readline(), so the rest would wait there until the process writes again.
         process = subprocess.Popen(
             cmd,
             bufsize=0,
+            env=env,
             shell=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
