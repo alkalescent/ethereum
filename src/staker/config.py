@@ -22,6 +22,10 @@ VALIDATOR_RESTART_WAIT: int = 4 * EPOCH
 # The log file is on the disk that the chain needs. At this size it is set aside as the one
 # older file that is kept, and a new one starts.
 MAX_LOG_BYTES: int = 100 * 1024**2
+PING_INTERVAL: int = 5 * 60  # Seconds between two pings
+# The address of a service that reports missed pings. Whoever has it can send them, so it
+# must not be in the log. Without one, nothing is sent.
+PING_URL: str = os.environ.get("PING_URL", "")
 
 
 def get_env_bool(var_name: str) -> bool:

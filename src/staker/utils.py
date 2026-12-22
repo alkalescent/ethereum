@@ -3,6 +3,7 @@
 import re
 from ipaddress import ip_address
 from time import sleep
+from urllib.request import Request, urlopen
 
 import requests
 from rich.text import Text
@@ -46,6 +47,23 @@ def get_public_ip() -> str:
     while (address := try_public_ip()) is None:
         sleep(1)
     return address
+
+
+def ping(url: str) -> None:
+    """Request an address, and drop the answer.
+
+    A failure prints only its kind, since the text of an error can have the address. The
+    requests library can log it too, in a warning, so this uses Python's own.
+
+    Args:
+        url: The address, which must not be in the log.
+    """
+    try:
+        # Some services refuse the library's own agent
+        with urlopen(Request(url, headers={"User-Agent": "staker"}), timeout=10):
+            pass
+    except Exception as e:
+        print(f"The ping failed: {type(e).__name__}")
 
 
 def colorize_log(text: str) -> Text:

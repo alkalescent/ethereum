@@ -1,11 +1,13 @@
 """Tests for utility functions."""
 
+import socket
+from threading import Thread
 from unittest.mock import MagicMock
 
 import pytest
 import requests
 
-from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_checkpoint, get_public_ip
+from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_checkpoint, get_public_ip, ping
 
 
 class TestColorizeLog:
@@ -89,3 +91,48 @@ class TestGetCheckpoint:
 
         with pytest.raises(requests.exceptions.HTTPError):
             get_checkpoint("mainnet")
+
+
+class TestPing:
+    """Tests for ping function."""
+
+    @pytest.mark.parametrize(
+        ("answer", "printed"),
+        [
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK", ""),
+            (b"HTTP/1.1 200 OK\r\nno header\r\n\r\n", ""),
+            (b"HTTP/1.1 404 Not Found\r\n\r\n", "The ping failed: HTTPError\n"),
+            (b"", "The ping failed: RemoteDisconnected\n"),
+        ],
+    )
+    def test_requests_the_address_and_never_prints_it(self, capfd, answer, printed):
+        requests_seen = []
+
+        def serve():
+            connection, _ = server.accept()
+            with connection:
+                requests_seen.append(connection.recv(4096))
+                connection.sendall(answer)
+
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            thread = Thread(target=serve, daemon=True)
+            thread.start()
+            ping(f"http://127.0.0.1:{server.getsockname()[1]}/secret")
+            thread.join(10)
+
+        assert requests_seen[0].startswith(b"GET /secret HTTP/1.1\r\n")
+        assert capfd.readouterr() == (printed, "")
+
+    @pytest.mark.parametrize(
+        ("address", "error"),
+        [
+            ("ping.example/secret", "ValueError"),
+            ("http://ping.example/a secret", "InvalidURL"),
+            ("http://127.0.0.1:1/secret", "URLError"),
+        ],
+    )
+    def test_a_wrong_address_is_not_printed(self, capfd, address, error):
+        """The text of the first two errors has it."""
+        ping(address)
+
+        assert capfd.readouterr() == (f"The ping failed: {error}\n", "")

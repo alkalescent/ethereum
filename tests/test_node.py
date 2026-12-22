@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from itertools import chain, repeat
+from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
@@ -14,10 +15,17 @@ from unittest.mock import MagicMock, call
 import pytest
 import requests
 
-from staker.config import EPOCH, KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
+from staker.config import (
+    EPOCH,
+    KILL_TIME,
+    PING_INTERVAL,
+    RESTART_WAIT,
+    VALIDATOR_RESTART_WAIT,
+)
 from staker.environment import Environment
 from staker.node import Node, PrefixedStream, main
 from staker.snapshot import NoOpSnapshotManager
+from staker.utils import ping
 
 
 class MockEnvironment(Environment):
@@ -120,7 +128,8 @@ class TestNodeProcesses:
     """Tests for Node process management."""
 
     def test_a_client_gets_no_credentials_from_the_environment(self, node, monkeypatch):
-        """They are the VPN's, and in AWS the address that hands out the task role's keys."""
+        """They are the VPN's, the ping's, and in AWS the address of the task role's keys."""
+        monkeypatch.setenv("PING_URL", "https://ping.example/secret")
         monkeypatch.setenv("VPN_USER", "user")
         monkeypatch.setenv("VPN_PASS", "pass")
         monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/id")
@@ -129,7 +138,7 @@ class TestNodeProcesses:
         names = process.communicate()[0].decode().split()
 
         assert "PATH" in names
-        assert not [name for name in names if name.startswith(("VPN_", "AWS_"))]
+        assert not [name for name in names if name.startswith(("VPN_", "PING_", "AWS_"))]
 
 
 class TestNodeLogging:
@@ -603,6 +612,109 @@ os.write(1, {line[cut:]})
             node.run()
 
         assert clock.now == 1000.0 + after
+
+
+class TestNodePing:
+    """Tests for the pings that tell a service outside that the node is well."""
+
+    ADDRESS = "https://ping.example/secret"
+
+    @pytest.fixture(autouse=True)
+    def address(self, mocker):
+        mocker.patch("staker.node.PING_URL", self.ADDRESS)
+
+    @pytest.fixture
+    def pings(self, mocker, clock):
+        """Return the times at which a ping starts."""
+        times = []
+
+        def thread(target, args, daemon):
+            assert (target, args, daemon) == (ping, (self.ADDRESS,), True)
+            return MagicMock(start=lambda: times.append(clock.now))
+
+        mocker.patch("staker.node.Thread", side_effect=thread)
+        return times
+
+    def _run(self, node, mocker, clock, seconds, uptime=10_000):
+        """Run the node for a time, with silent clients that end after their uptime."""
+        end = clock.now + seconds
+
+        def start():
+            ends_at = clock.now + uptime
+            process = MagicMock(returncode=1)
+            process.poll.side_effect = lambda: None if clock.now < ends_at else 1
+            node.processes = [{"process": process, "prefix": "(( _VALIDATION ))"}]
+
+        def stream_logs(_streams):
+            if clock.now >= end:
+                raise KeyboardInterrupt
+            return []
+
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", side_effect=start)
+        mocker.patch.object(node, "_stream_logs", side_effect=stream_logs)
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+    def test_pings_at_each_interval_while_the_clients_run(self, node, mocker, clock, pings):
+        started_at = clock.now
+
+        self._run(node, mocker, clock, 3 * PING_INTERVAL + 10)
+
+        assert pings == [started_at + n * PING_INTERVAL for n in (1, 2, 3)]
+
+    def test_clients_that_keep_ending_send_no_ping(self, node, mocker, clock, pings):
+        """A ping at each start would hide it."""
+        self._run(node, mocker, clock, 5 * PING_INTERVAL, uptime=PING_INTERVAL - 1)
+
+        assert node._start.call_count > 4
+        assert pings == []
+
+    @pytest.mark.parametrize("cause", ["halt file", "unsaved halt", "failed start"])
+    def test_a_validator_that_is_off_or_idle_stops_the_pings(
+        self, node, mocker, clock, pings, cause
+    ):
+        if cause == "halt file":
+            os.makedirs(os.path.dirname(node.halt_file))
+            open(node.halt_file, "w").close()
+        node.validator_halted = cause == "unsaved halt"
+        node.runner_failed_at = clock.now if cause == "failed start" else None
+
+        self._run(node, mocker, clock, 3 * PING_INTERVAL)
+
+        assert pings == []
+
+    def test_without_an_address_nothing_is_sent(self, node, mocker, clock, pings):
+        mocker.patch("staker.node.PING_URL", "")
+
+        self._run(node, mocker, clock, 3 * PING_INTERVAL)
+
+        assert pings == []
+
+    def test_a_slow_ping_does_not_hold_up_the_run_loop(self, node, mocker, clock):
+        answered, finished = Event(), Event()
+
+        def slow_ping(address):
+            assert address == self.ADDRESS
+            answered.wait(10)
+            finished.set()
+
+        mocker.patch("staker.node.ping", side_effect=slow_ping)
+
+        self._run(node, mocker, clock, PING_INTERVAL + 10)
+
+        assert not finished.is_set()
+        answered.set()
+        assert finished.wait(10)
+
+    def test_a_ping_that_cannot_start_leaves_the_node_running(self, node, mocker, clock, capsys):
+        """An error in the run loop would end the node, and every client with it."""
+        error = RuntimeError("can't start new thread")
+        mocker.patch("staker.node.Thread", side_effect=error)
+
+        self._run(node, mocker, clock, PING_INTERVAL + 10)
+
+        assert str(error) in capsys.readouterr().out
 
 
 class TestNodeGracefulShutdown:
