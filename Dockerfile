@@ -74,7 +74,7 @@ RUN GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-$(printf '%.8s' "${GETH_
     curl -fLo "${GETH_ARCHIVE}.tar.gz.sig" "${GETH_URL}.asc" && \
     verify "${GETH_SIGNER}" "${GETH_ARCHIVE}.tar.gz" && \
     tar -xvzf "${GETH_ARCHIVE}.tar.gz" && \
-    mv "${GETH_ARCHIVE}/geth" . && \
+    mv "${GETH_ARCHIVE}/geth" "${GETH_ARCHIVE}/COPYING" . && \
     rm -rf "${GETH_ARCHIVE}"* && \
     chmod +x geth
 ENV PATH="${PATH}:${EXEC_DIR}"
@@ -112,7 +112,7 @@ RUN cd "${MEV_DIR}" && \
     curl -fLO "https://github.com/flashbots/mev-boost/releases/download/v${MEVBOOST_VERSION}/${MEV_ARCHIVE}.tar.gz" && \
     sha256sum --check --strict --ignore-missing mev-boost.sha256 && \
     tar -xvzf "${MEV_ARCHIVE}.tar.gz" && \
-    rm -f "${MEV_ARCHIVE}.tar.gz" LICENSE README.md && \
+    rm -f "${MEV_ARCHIVE}.tar.gz" README.md && \
     chmod +x mev-boost
 ENV PATH="${PATH}:${MEV_DIR}"
 
