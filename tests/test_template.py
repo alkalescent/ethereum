@@ -35,6 +35,11 @@ def test_the_validator_database_is_on_the_volume():
     assert "\n".join(volume) in "\n".join(section("Volumes:"))
 
 
+def test_a_changed_task_definition_reaches_the_service():
+    # A family name reads the same after the change, so the stack update would skip the service
+    assert "  TaskDefinition: !Ref TaskDefinition" in section("ECSService:")
+
+
 def test_docker_waits_for_the_volume_after_a_reboot():
     script = [line.strip() for line in section("UserData:")]
     mount = script.index("mount -o nouuid /dev/sdx /mnt/ebs")
