@@ -70,6 +70,11 @@ def test_docker_stop_waits_until_the_node_has_stopped(run_args):
     assert int(timeout.partition("=")[2]) > 3 * KILL_TIME
 
 
+def test_dockers_own_log_has_a_size_limit(run_args):
+    """Its default driver keeps all that the node prints, on the disk that the chain needs."""
+    assert "--log-driver=local" in run_args
+
+
 @pytest.mark.parametrize(
     ("answers", "ended"),
     [
