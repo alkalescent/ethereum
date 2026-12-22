@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from staker.config import KILL_TIME
+
 SCRIPTS = Path(__file__).parents[1] / "scripts"
 
 # The image's test stage has no scripts folder
@@ -51,12 +53,21 @@ def test_build_uses_the_newest_base_image(tmp_path):
     assert args[:2] == ["build", "--pull"]
 
 
-def test_run_keeps_the_validator_database(tmp_path):
-    args = docker_args("run.sh", tmp_path, ETH_ADDR="0x0", VPN_USER="", VPN_PASS="", VPN="false")
+@pytest.fixture
+def run_args(tmp_path) -> list[str]:
+    return docker_args("run.sh", tmp_path, ETH_ADDR="0x0", VPN_USER="", VPN_PASS="", VPN="false")
 
-    mounts = [value for flag, value in pairwise(args) if flag == "-v"]
+
+def test_run_keeps_the_validator_database(run_args):
+    mounts = [value for flag, value in pairwise(run_args) if flag == "-v"]
     # Prysm's validator keeps its database in ~/.eth2, and the image's home is /root
     assert "/home/staker/.eth2validators/db:/root/.eth2" in mounts
+
+
+def test_docker_stop_waits_until_the_node_has_stopped(run_args):
+    """The node sends its clients three signals, and each gets KILL_TIME to work."""
+    [timeout] = [arg for arg in run_args if arg.startswith("--stop-timeout=")]
+    assert int(timeout.partition("=")[2]) > 3 * KILL_TIME
 
 
 @pytest.mark.parametrize(

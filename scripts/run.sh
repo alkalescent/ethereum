@@ -8,6 +8,7 @@ VPN="${VPN:-true}"
 
 # The validator's database is in the container's ~/.eth2, which --rm deletes with the
 # container, so it has a folder of its own beside the wallet.
+# The node's own stop can take 90 seconds, and Docker's default is to kill it after 10.
 docker run \
     --env ETH_ADDR="${ETH_ADDR}" \
     --env AWS_DEFAULT_REGION=us-east-1 \
@@ -25,6 +26,7 @@ docker run \
     -v ~/.eth2validators/db:/root/.eth2 \
     --dns 8.8.8.8 \
     --name ethereum \
+    --stop-timeout=120 \
     --init \
     --rm \
     --tty \
