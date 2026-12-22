@@ -253,10 +253,6 @@ class Node:
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
 
-        p2p_host = self.env.get_p2p_host_dns(DEV)
-        if p2p_host:
-            args.append(f"--p2p-host-dns={p2p_host}")
-
         cmd = ["beacon-chain"] + args
         return self._run_cmd(cmd)
 

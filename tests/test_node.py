@@ -41,9 +41,6 @@ class MockEnvironment(Environment):
     def get_data_prefix(self) -> str:
         return self._data_prefix
 
-    def get_p2p_host_dns(self, is_dev: bool) -> str | None:
-        return None
-
     def use_colored_logs(self) -> bool:
         return self._colored
 
@@ -1190,19 +1187,6 @@ class TestNodeProductionMode:
         call_args = mock_run.call_args[0][0]
         assert "-mainnet" in call_args
         assert "-hoodi" not in call_args
-
-    def test_consensus_includes_p2p_host_dns(self, node, mocker):
-        """Test consensus includes p2p-host-dns when available."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
-
-        # Mock environment to return a p2p host
-        mocker.patch.object(node.env, "get_p2p_host_dns", return_value="node.example.com")
-
-        node._consensus()
-
-        call_args = mock_run.call_args[0][0]
-        assert any("p2p-host-dns" in arg for arg in call_args)
 
 
 class TestNodeVPN:

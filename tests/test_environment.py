@@ -16,14 +16,6 @@ class TestAWSEnvironment:
         env = AWSEnvironment()
         assert env.get_data_prefix() == "/mnt/ebs"
 
-    def test_p2p_host_dns_dev(self):
-        env = AWSEnvironment()
-        assert env.get_p2p_host_dns(is_dev=True) is None
-
-    def test_p2p_host_dns_prod(self):
-        env = AWSEnvironment()
-        assert env.get_p2p_host_dns(is_dev=False) is None
-
     def test_no_colored_logs(self):
         env = AWSEnvironment()
         assert env.use_colored_logs() is False
@@ -47,11 +39,6 @@ class TestLocalEnvironment:
     def test_data_prefix_is_home(self):
         env = LocalEnvironment()
         assert env.get_data_prefix() == "/mnt/ebs"
-
-    def test_no_p2p_host_dns(self):
-        env = LocalEnvironment()
-        assert env.get_p2p_host_dns(is_dev=True) is None
-        assert env.get_p2p_host_dns(is_dev=False) is None
 
     def test_uses_colored_logs(self):
         env = LocalEnvironment()
