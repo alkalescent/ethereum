@@ -1,7 +1,10 @@
 """Tests for the Node orchestrator."""
 
 import os
+import select
 import signal
+import sys
+from itertools import chain
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -250,11 +253,16 @@ class TestNodeErrorHandling:
 
 
 class TestNodeValidatorRestart:
-    """Tests for restarting a validator that stays up after a failed start."""
+    """Tests for a validator that stays up after a failed start."""
 
     FAILURE = (
         '(( _VALIDATION )) level=error msg="Could not create validator runner" '
-        'error="could not succeed with doppelganger check"'
+        'error="could not determine if beacon node synced"'
+    )
+    DOPPELGANGER = (
+        '(( _VALIDATION )) level=error msg="Could not create validator runner" '
+        'error="could not succeed with doppelganger check: Duplicate instances exists in the '
+        'network for validator keys: [0x8000]"'
     )
 
     @pytest.fixture
@@ -365,6 +373,21 @@ class TestNodeValidatorRestart:
         assert mock_kill.call_args_list == [call(3, signal.SIGINT), call(3, signal.SIGKILL)]
         assert clock.now == 1000.0 + KILL_TIME
 
+    def test_restart_waits_again_for_a_validator_that_outlasts_sigkill(self, node, mocker, clock):
+        """It gets no successor beside it, and the node doesn't hang on its output."""
+        self._running(node)
+        processes = list(node.processes)
+        mocker.patch("staker.node.os.kill")
+        squeeze = mocker.patch.object(node, "_squeeze_logs")
+        start = mocker.patch.object(node, "_validation", return_value=MagicMock())
+
+        node._restart_validator()
+
+        start.assert_not_called()
+        squeeze.assert_not_called()
+        assert node.processes == processes
+        assert node.runner_failed_at == clock.now == 1000.0 + 2 * KILL_TIME
+
     def test_restart_goes_on_when_the_validator_already_exited(self, node, mocker, clock):
         self._running(node)
         node.processes[2]["process"].poll.return_value = 1
@@ -437,6 +460,143 @@ class TestNodeValidatorRestart:
 
         node._interrupt.assert_called_once_with(hard=False)
         restart.assert_not_called()
+
+    @pytest.fixture
+    def clients(self, node, mocker):
+        """Patch the four clients to start as live, silent processes."""
+        mocker.patch("staker.node.VPN", False)
+
+        def alive():
+            process = MagicMock()
+            process.poll.return_value = None
+            process.stdout.readline.return_value = b""
+            return process
+
+        return SimpleNamespace(
+            **{
+                name: mocker.patch.object(node, f"_{name}", side_effect=alive)
+                for name in ("execution", "consensus", "validation", "mev")
+            }
+        )
+
+    def _run(self, node, mocker, batches):
+        """Run the loop over batches of log lines, each made when it is read."""
+        mocker.patch.object(node.snapshot, "backup")
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch("staker.node.select.select", return_value=([], [], []))
+        mocker.patch.object(node, "_stream_logs", side_effect=chain(batches, [KeyboardInterrupt]))
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+    def test_run_stops_a_validator_that_finds_a_doppelganger_for_good(
+        self, node, mocker, clock, clients
+    ):
+        """Four epochs of quiet from the other validator don't start this one again."""
+        self._running(node)
+        others = [node.processes[i] for i in (0, 1, 3)]
+        validator = node.processes[2]["process"]
+        kills = mocker.patch(
+            "staker.node.os.kill",
+            side_effect=lambda *_: setattr(validator.poll, "return_value", 0),
+        )
+        validator.stdout.readline.return_value = b""
+
+        def batches():
+            yield [self.DOPPELGANGER]
+            for _ in range(3):
+                clock.now += VALIDATOR_RESTART_WAIT
+                yield [None]
+
+        self._run(node, mocker, batches())
+
+        clients.validation.assert_not_called()
+        kills.assert_called_once_with(3, signal.SIGINT)
+        assert node.processes == others
+        assert [stream.prefix for stream in node.streams] == [meta["prefix"] for meta in others]
+
+    def test_start_leaves_a_halted_validator_out(self, node, mocker, clients, home):
+        """The halt file keeps the validator off in a new process of the node as well."""
+        os.makedirs(node.prysm_wallet_dir)
+        node._halt_on_doppelganger([self.DOPPELGANGER])
+        with open(node.halt_file) as file:
+            assert file.read() == f"{self.DOPPELGANGER}\n"
+        again = Node(env=node.env, snapshot=NoOpSnapshotManager())
+        for name in vars(clients):
+            mocker.patch.object(again, f"_{name}", getattr(clients, name))
+
+        processes, streams = again._start()
+
+        clients.validation.assert_not_called()
+        assert [meta["prefix"] for meta in processes] == [
+            "<<< EXECUTION >>>",
+            "[[[ CONSENSUS ]]]",
+            "+++ MEV_BOOST +++",
+        ]
+        assert len(streams) == 3
+
+        os.remove(node.halt_file)
+        cleared = Node(env=node.env, snapshot=NoOpSnapshotManager())
+        for name in vars(clients):
+            mocker.patch.object(cleared, f"_{name}", getattr(clients, name))
+        cleared._start()
+
+        clients.validation.assert_called_once_with()
+
+    def test_halt_holds_when_its_file_cannot_be_written(self, node, mocker, clients):
+        """With no folder to write in, the halt still lasts as long as the process."""
+        mock_log = mocker.patch("staker.node.logging.exception")
+
+        assert node._halt_on_doppelganger([None, self.DOPPELGANGER]) is True
+        node._start()
+
+        mock_log.assert_called_once()
+        clients.validation.assert_not_called()
+
+    def test_output_drained_from_a_stopped_validator_can_halt_it(self, node, mocker, clock):
+        """The last lines of a validator that a restart stops are checked as well."""
+        self._running(node)
+        validator = node.processes[2]["process"]
+        validator.poll.return_value = 0
+        line = self.DOPPELGANGER.removeprefix("(( _VALIDATION )) ").encode()
+        validator.stdout.readline.side_effect = [line, b""]
+        mocker.patch("staker.node.os.kill")
+        start = mocker.patch.object(node, "_validation")
+
+        node._restart_validator()
+
+        start.assert_not_called()
+        assert node.validator_halted is True
+        assert len(node.processes) == len(node.streams) == 3
+
+    @pytest.mark.parametrize(
+        "log",
+        [
+            FAILURE,
+            DOPPELGANGER.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"),
+            '(( _VALIDATION )) level=warning msg="Could not wait for checking doppelganger"',
+            '(( _VALIDATION )) level=info msg="Running doppelganger check" keyCount=1',
+            None,
+        ],
+    )
+    def test_nothing_else_halts_the_validator(self, node, log):
+        assert node._halt_on_doppelganger([log]) is False
+        assert node.validator_halted is False
+
+    def test_run_repeats_the_halt_once_an_epoch(self, node, mocker, clock):
+        mock_print = mocker.patch("staker.node.print")
+        node.validator_halted = True
+        node.halt_shown_at = clock.now
+
+        def quiet():
+            for seconds in (383, 1, 383, 1):
+                clock.now += seconds
+                yield [None]
+
+        self._run(node, mocker, quiet())
+
+        assert mock_print.call_count == 2
+        assert all(node.halt_file in args[0] for args, _ in mock_print.call_args_list)
 
 
 class TestNodeGracefulShutdown:
@@ -911,6 +1071,22 @@ class TestNodeStreamLogs:
         assert len(result) == 2
         assert "PRE1 log1" in result
         assert "PRE2 log2" in result
+
+    def test_stream_logs_reads_a_whole_burst_from_a_quiet_process(self, node):
+        """Lines written at once are all read while the process stays up and silent."""
+        code = "import time; print('one\\ntwo\\nthree', flush=True); time.sleep(60)"
+        process = node._run_cmd([sys.executable, "-c", code])
+        stream = PrefixedStream(process.stdout, "PREFIX")
+        logs = []
+        try:
+            while len(logs) < 3 and select.select([stream], [], [], 10)[0]:
+                logs += node._stream_logs([stream])
+        finally:
+            process.kill()
+            process.wait()
+            process.stdout.close()
+
+        assert logs == ["PREFIX one", "PREFIX two", "PREFIX three"]
 
     def test_squeeze_logs_drains_all_output(self, node, mocker):
         mock_stream = MagicMock()
