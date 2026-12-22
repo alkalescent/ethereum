@@ -61,9 +61,12 @@ def ended_output(output: bytes = b""):
 
 @pytest.fixture
 def clock(mocker):
-    """Patch time() to a settable clock, which sleep() and a silent select() advance."""
+    """Patch monotonic() to a settable clock, which sleep() and a silent select() advance.
+
+    A wait that reads the wall clock never ends here. A time sync can move that one by hours.
+    """
     clock = SimpleNamespace(now=1000.0)
-    mocker.patch("staker.node.time", side_effect=lambda: clock.now)
+    mocker.patch("staker.node.monotonic", side_effect=lambda: clock.now)
 
     def sleep(seconds):
         clock.now += seconds

@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Iterator
 from glob import glob
 from random import choice
-from time import sleep, time
+from time import monotonic, sleep
 from typing import IO, TypedDict
 
 from rich.console import Console
@@ -154,7 +154,7 @@ class Node:
         self.halt_file = f"{os.path.dirname(self.prysm_wallet_dir)}/HALTED"
         self.validator_halted = False
         self.unsaved_halt: str | None = None
-        self.halt_shown_at = 0.0
+        self.halt_shown_at = float("-inf")
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
@@ -352,10 +352,10 @@ class Node:
         while True:
             vpn_process, creds_path = self._vpn()
             self._add_process(vpn_process, "xxx OPENVPN__ xxx")
-            deadline = time() + VPN_TIMEOUT
+            deadline = monotonic() + VPN_TIMEOUT
 
             try:
-                while time() < deadline:
+                while monotonic() < deadline:
                     print("Waiting for VPN...")
                     sleep(VPN_TIMEOUT / 3)
                     # None is a tunnel that passes nothing on
@@ -535,7 +535,7 @@ class Node:
         The run loop does this every epoch. So a halt that could not be saved, as on a
         full disk, is saved as soon as that works.
         """
-        self.halt_shown_at = time()
+        self.halt_shown_at = monotonic()
         if self.unsaved_halt:
             try:
                 with open(self.halt_file, "w") as file:
@@ -568,10 +568,11 @@ class Node:
         if self.runner_failed_at is None:
             for log in logs:
                 if log and log.startswith(VALIDATION_PREFIX) and RUNNER_FAILURE in log:
-                    self.runner_failed_at = time()
+                    self.runner_failed_at = monotonic()
                     print(f"Validator runner failed, restarting it in {VALIDATOR_RESTART_WAIT}s...")
                     break
-        if self.runner_failed_at is None or time() - self.runner_failed_at < VALIDATOR_RESTART_WAIT:
+        failed_at = self.runner_failed_at
+        if failed_at is None or monotonic() - failed_at < VALIDATOR_RESTART_WAIT:
             return False
         self._restart_validator()
         return True
@@ -598,7 +599,7 @@ class Node:
             # A stuck disk can keep a killed process alive, and a new validator beside it
             # could sign the same duties.
             print("The validator is still running after SIGKILL, trying again later...")
-            self.runner_failed_at = time()
+            self.runner_failed_at = monotonic()
             return
         self.runner_failed_at = None
         if self._is_halted():
@@ -658,8 +659,8 @@ class Node:
         Returns:
             True if all processes are dead.
         """
-        deadline = time() + KILL_TIME
-        while time() < deadline:
+        deadline = monotonic() + KILL_TIME
+        while monotonic() < deadline:
             dead = self._all_processes_are_dead(processes)
             ready = self._ready_streams(streams, timeout=0 if dead else 1)
             self._halt_on_doppelganger(self._stream_logs(ready))
@@ -705,7 +706,7 @@ class Node:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
             processes, streams = self._start()
-            started_at = time()
+            started_at = monotonic()
 
             while True:
                 # The checks below also run while no client writes anything
@@ -719,14 +720,14 @@ class Node:
                 if check_failed:
                     self._restart_validator()
                 elif self.validator_halted:
-                    if time() - self.halt_shown_at >= EPOCH:
+                    if monotonic() - self.halt_shown_at >= EPOCH:
                         self._show_halt()
                 else:
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(processes):
                     break
 
-            uptime = time() - started_at
+            uptime = monotonic() - started_at
             while not self._handle_gracefully(hard=False):
                 # The old validator and a new one could sign the same duties
                 print("A client is still running after SIGKILL, so no new one starts...")

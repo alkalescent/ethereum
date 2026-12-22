@@ -88,7 +88,7 @@ class TestBooster:
         mock_response = MagicMock()
         mock_response.ok = True
         mocker.patch("staker.mev.requests.get", return_value=mock_response)
-        mocker.patch("staker.mev.time", side_effect=[1.0, 1.15])  # 150ms elapsed
+        mocker.patch("staker.mev.monotonic", side_effect=[1.0, 1.15])  # 150ms elapsed
 
         result = booster.ping("https://test.relay")
 
@@ -101,7 +101,7 @@ class TestBooster:
         mock_response = MagicMock()
         mock_response.ok = False
         mocker.patch("staker.mev.requests.get", return_value=mock_response)
-        mocker.patch("staker.mev.time", side_effect=[1.0, 1.1])
+        mocker.patch("staker.mev.monotonic", side_effect=[1.0, 1.1])
 
         result = booster.ping("https://test.relay")
 
