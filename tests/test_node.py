@@ -737,16 +737,17 @@ class TestNodeGracefulShutdown:
     def test_a_client_can_write_more_than_a_pipe_holds_while_it_stops(self, node, mocker, capsys):
         """It waits for a reader once the pipe is full, so it ends only if somebody reads."""
         mocker.patch("staker.node.KILL_TIME", 3)
+        # The signal can arrive inside the first write. A print() there can't start another.
         code = """
-import signal, sys, time
+import os, signal, sys, time
 
 def stop(*_):
     for i in range(200):
-        print(f"last line {i} " + "x" * 1000, flush=True)
+        os.write(1, f"last line {i} {'x' * 1000}\\n".encode())
     sys.exit(0)
 
 signal.signal(signal.SIGINT, stop)
-print("ready", flush=True)
+os.write(1, b"ready\\n")
 time.sleep(60)
 """
         process = node._run_cmd([sys.executable, "-c", code])
