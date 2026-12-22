@@ -12,9 +12,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from staker.config import AWS, DEPLOY_ENV, MAX_SNAPSHOT_DAYS, SNAPSHOT_DAYS
+
+# A call that still fails after its retries can end the node. When AWS cannot
+# be reached, boto3's default mode ("standard") gives up after 3 tries and at
+# most 0.15 seconds of waiting. "legacy" makes 5 tries over up to 15 seconds.
+CLIENT_CONFIG = Config(retries={"mode": "legacy"})
 
 
 class SnapshotManager(ABC):
@@ -123,10 +129,10 @@ class Snapshot(SnapshotManager):
     def __init__(self) -> None:
         """Initialize AWS clients and load instance metadata."""
         self.tag = f"{DEPLOY_ENV}_staking_snapshot"
-        self.ec2 = boto3.client("ec2")
-        self.ssm = boto3.client("ssm")
-        self.auto = boto3.client("autoscaling")
-        self.ecs = boto3.client("ecs")
+        self.ec2 = boto3.client("ec2", config=CLIENT_CONFIG)
+        self.ssm = boto3.client("ssm", config=CLIENT_CONFIG)
+        self.auto = boto3.client("autoscaling", config=CLIENT_CONFIG)
+        self.ecs = boto3.client("ecs", config=CLIENT_CONFIG)
         self.volume_id: str = ""
         self.instance_id: str = ""
         if AWS:
