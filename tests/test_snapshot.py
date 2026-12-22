@@ -157,7 +157,7 @@ class TestSnapshot:
 
         assert result == "snap-xyz"
 
-    def test_get_param_returns_none_on_error(self, mock_boto3, mocker):
+    def test_get_param_returns_none_before_the_first_snapshot(self, mock_boto3, mocker):
         mock_ssm = MagicMock()
         mock_ssm.get_parameter.side_effect = ClientError(
             {"Error": {"Code": "ParameterNotFound", "Message": "Not found"}}, "GetParameter"
@@ -235,7 +235,6 @@ class TestSnapshot:
             "_get_snapshots",
             return_value=[{"SnapshotId": "snap-new", "StartTime": datetime.now(UTC)}],
         )
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-old")
         mocker.patch.object(snapshot, "_put_param")
 
         snapshot.ec2.describe_launch_template_versions.return_value = {
@@ -271,7 +270,6 @@ class TestSnapshot:
         snapshot.instance_id = "i-running"
         snapshot.volume_id = "vol-running"
         mocker.patch.object(snapshot, "_get_snapshots", return_value=snapshots)
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-old")
         mocker.patch.object(snapshot, "_put_param")
         snapshot.ec2.describe_launch_template_versions.return_value = {
             "LaunchTemplateVersions": [
@@ -442,15 +440,6 @@ class TestSnapshot:
 
         with pytest.raises(ClientError):
             snapshot._get_curr_snapshot_id()
-
-    def test_get_exceptions_keeps_param_when_template_read_fails(self, mock_boto3, mocker):
-        """Test a failed launch template read still protects the parameter's snapshot."""
-        snapshot = Snapshot()
-        mocker.patch("staker.snapshot.AWS", True)
-        mocker.patch.object(snapshot, "_get_param", return_value="snap-param")
-        snapshot.ec2.get_launch_template_data.side_effect = self._template_read_error()
-
-        assert snapshot._get_exceptions() == {"snap-param"}
 
     def test_update_keeps_instance_when_template_read_fails(self, mock_boto3, mocker):
         """Test an outdated instance is kept when its launch template data can't be read."""

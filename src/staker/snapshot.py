@@ -210,19 +210,17 @@ class Snapshot(SnapshotManager):
 
         Returns:
             The IDs that SSM, the instance, and the launch template's $Latest version
-            name, or None when $Latest can't be read, so that nothing is purged.
+            name, or None when one of them can't be read, so that nothing is purged.
         """
         try:
-            curr_snapshot_id = self._get_curr_snapshot_id()
-        except ClientError as e:
-            logging.exception(e)
-            curr_snapshot_id = None
-        try:
-            template_snapshot_id = self._get_template_snapshot_id()
+            snapshot_ids = [
+                self._get_param(),
+                self._get_curr_snapshot_id(),
+                self._get_template_snapshot_id(),
+            ]
         except Exception as e:  # a ClientError, or botocore's connection errors and timeouts
             logging.exception(e)
             return None
-        snapshot_ids = [self._get_param(), curr_snapshot_id, template_snapshot_id]
         return {snapshot_id for snapshot_id in snapshot_ids if snapshot_id}
 
     def _get_template_snapshot_id(self) -> str | None:
@@ -309,11 +307,12 @@ class Snapshot(SnapshotManager):
         )
 
     def _get_param(self) -> str | None:
-        """Get snapshot ID from SSM Parameter Store."""
+        """Get snapshot ID from SSM Parameter Store, or None before the first snapshot."""
         try:
             return self.ssm.get_parameter(Name=self.tag)["Parameter"]["Value"]
         except ClientError as e:
-            logging.exception(e)
+            if e.response["Error"]["Code"] != "ParameterNotFound":
+                raise
             return None
 
     def _get_curr_snapshot_id(self) -> str | None:
@@ -366,7 +365,7 @@ class Snapshot(SnapshotManager):
         most_recent = self._find_most_recent(curr_snapshots) or {}
         recent_snapshot_id = most_recent.get("SnapshotId")
 
-        if recent_snapshot_id and self._get_param() != recent_snapshot_id:
+        if recent_snapshot_id:
             self._put_param(recent_snapshot_id)
 
         template_name = f"{DEPLOY_ENV}_launch_template"
