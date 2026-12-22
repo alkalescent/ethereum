@@ -6,6 +6,8 @@ source config.env
 
 VPN="${VPN:-true}"
 
+# The validator's database is in the container's ~/.eth2, which --rm deletes with the
+# container, so it has a folder of its own beside the wallet.
 docker run \
     --env ETH_ADDR="${ETH_ADDR}" \
     --env AWS_DEFAULT_REGION=us-east-1 \
@@ -20,6 +22,7 @@ docker run \
     -p 13000:13000/tcp \
     -p 12000:12000/udp \
     -v ~:/mnt/ebs \
+    -v ~/.eth2validators/db:/root/.eth2 \
     --dns 8.8.8.8 \
     --name ethereum \
     --init \
