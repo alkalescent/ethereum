@@ -23,6 +23,7 @@ jobs:
     needs: test
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write  # Needed to push QR code updates
     steps:
@@ -60,6 +61,7 @@ jobs:
     needs: test
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write  # Needed for the version preview comment

@@ -62,6 +62,15 @@ def test_a_deploy_runs_no_node():
     assert "DesiredCapacity" not in (ROOT / "scripts" / "deploy.sh").read_text()
 
 
+@pytest.mark.parametrize("workflow", sorted(path.name for path in WORKFLOWS.glob("*.yml")))
+def test_a_job_that_hangs_ends(workflow):
+    # GitHub's own limit is six hours. A job that calls another workflow has none of its own
+    runs = {name: job for name, job in jobs(WORKFLOWS / workflow).items() if "runs-on:" in job}
+
+    assert runs
+    assert [name for name, job in runs.items() if "\n    timeout-minutes: " not in job] == []
+
+
 def test_a_github_release_waits_for_the_pypi_upload():
     release = jobs(WORKFLOWS / "release.yml")["release"]
 

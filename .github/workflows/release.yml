@@ -30,6 +30,7 @@ jobs:
     needs: test
     if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write  # Needed to push the version tag
     outputs:
@@ -73,6 +74,7 @@ jobs:
     name: Publish PyPI
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write  # Required for OIDC trusted publishing to PyPI
@@ -85,6 +87,7 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 1
+        persist-credentials: false
     
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -117,6 +120,7 @@ jobs:
     name: Release
     needs: [version, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write  # Needed to create the GitHub release
     
@@ -124,6 +128,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.sha }}
+        persist-credentials: false
 
     - name: Create Release
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
