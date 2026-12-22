@@ -38,7 +38,7 @@ DOCKER: bool = get_env_bool("DOCKER")
 VPN: bool = get_env_bool("VPN")
 
 # Snapshot configuration
-MAX_SNAPSHOTS: int = 3
+MAX_SNAPSHOTS: int = 2
 SNAPSHOT_DAYS: int = 30
 MAX_SNAPSHOT_DAYS: int = MAX_SNAPSHOTS * SNAPSHOT_DAYS
 
