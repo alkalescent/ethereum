@@ -168,7 +168,7 @@ class Snapshot(SnapshotManager):
         Returns:
             The new snapshot if created, None otherwise.
         """
-        # A failed snapshot doesn't count, so the next backup() tries again
+        # A failed snapshot doesn't count, so the next backup() tries again. A pending one does.
         all_snapshots_are_old = all(
             self.is_older_than(snapshot, SNAPSHOT_DAYS)
             for snapshot in curr_snapshots
@@ -356,6 +356,10 @@ class Snapshot(SnapshotManager):
 
     def update(self) -> bool:
         """Update launch template with latest snapshot.
+
+        The latest one counts even while it is pending, as it is on a drain. A launch from
+        it fails until it completes. An older one would start the validator with an older
+        slashing protection history.
 
         Returns:
             True if the instance runs an older launch template version and its

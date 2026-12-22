@@ -311,6 +311,27 @@ class TestSnapshot:
         snapshot.ec2.create_launch_template_version.assert_called_once()
         snapshot.auto.update_auto_scaling_group.assert_called_once()
 
+    def test_update_prefers_a_pending_snapshot_to_an_older_one(self, mock_boto3, mocker):
+        """The older one holds an older slashing protection history."""
+        snapshot = Snapshot()
+        now = datetime.now(UTC)
+        self._stub_outdated_instance(
+            snapshot,
+            mocker,
+            [
+                {"SnapshotId": "snap-new", "StartTime": now, "State": "pending"},
+                {"SnapshotId": "snap-old", "StartTime": now - timedelta(1), "State": "completed"},
+            ],
+        )
+        put_param = mocker.patch.object(snapshot, "_put_param")
+
+        snapshot.update()
+
+        put_param.assert_called_once_with("snap-new")
+        template = snapshot.ec2.create_launch_template_version.call_args.kwargs
+        device = template["LaunchTemplateData"]["BlockDeviceMappings"][0]
+        assert device["Ebs"]["SnapshotId"] == "snap-new"
+
     def test_update_keeps_instance_restored_from_latest_snapshot(self, mock_boto3, mocker):
         """Test an instance whose volume came from the latest snapshot is kept."""
         snapshot = Snapshot()
