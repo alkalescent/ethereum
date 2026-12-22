@@ -694,7 +694,8 @@ class Node:
             error_interrupt = False
 
             while True:
-                rstreams, _, _ = select.select(streams, [], [])
+                # The checks below also run while no client writes anything
+                rstreams, _, _ = select.select(streams, [], [], 1)
                 backup_is_recent = not self.snapshot.is_older_than(self.most_recent, SNAPSHOT_DAYS)
                 if not backup_is_recent and not sent_interrupt:
                     print("Pausing node to initiate snapshot.")

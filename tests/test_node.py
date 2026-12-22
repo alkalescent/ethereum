@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, call
 import pytest
 import requests
 
-from staker.config import KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
+from staker.config import EPOCH, KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
 from staker.environment import Environment
 from staker.node import Node, PrefixedStream, main
 from staker.snapshot import NoOpSnapshotManager
@@ -665,6 +665,24 @@ class TestNodeValidatorRestart:
 
         assert mock_print.call_count == 2
         assert all(node.halt_file in args[0] for args, _ in mock_print.call_args_list)
+
+    @pytest.mark.parametrize(
+        ("due", "after"), [("_restart_validator", VALIDATOR_RESTART_WAIT), ("_show_halt", EPOCH)]
+    )
+    def test_run_keeps_its_times_while_every_client_is_silent(
+        self, node, mocker, clock, due, after
+    ):
+        self._running(node)
+        node.runner_failed_at = node.halt_shown_at = clock.now
+        node.validator_halted = due == "_show_halt"
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch.object(node, "_start", return_value=(node.processes, node.streams))
+        mocker.patch.object(node, due, side_effect=KeyboardInterrupt)
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        assert clock.now == 1000.0 + after
 
 
 class TestNodeGracefulShutdown:
