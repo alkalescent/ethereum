@@ -1,4 +1,4 @@
-.PHONY: install lint type format test build run kill deploy clean
+.PHONY: ci install lint format type test cov build qr run kill deploy update clean nuke
 
 # Install dependencies (fails if the lockfile does not match pyproject.toml)
 # Default: all groups (dev + build). DEPLOY=1: runtime only
@@ -40,10 +40,9 @@ build:
 qr:
 	uv run python scripts/qr.py
 
-# Run Docker container
+# Run Docker container without the VPN. scripts/run.sh alone starts it with the VPN
 run:
 	VPN_USER="" VPN_PASS="" VPN=false scripts/run.sh
-	#./scripts/run.sh
 
 # Stop Docker container gracefully
 kill:
