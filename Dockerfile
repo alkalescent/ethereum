@@ -65,8 +65,9 @@ ARG GETH_VERSION
 ARG GETH_COMMIT
 ARG GETH_SIGNER="FDE5A1A044FA13D2F7ADA019A61A13569BA28146"
 ENV PLATFORM_ARCH="linux-${ARCH}"
-ENV GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-${GETH_COMMIT}"
-RUN GETH_URL="https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
+# The archive's name has the first 8 characters of the commit
+RUN GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-$(printf '%.8s' "${GETH_COMMIT}")" && \
+    GETH_URL="https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
     mkdir -p "${EXEC_DIR}" && \
     cd "${EXEC_DIR}" && \
     curl -fLO "${GETH_URL}" && \

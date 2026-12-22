@@ -34,6 +34,28 @@
       "packageNameTemplate": "astral-sh/uv",
       "datasourceTemplate": "github-releases",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "geth's release and the commit of its tag, which the archive's name carries. Renovate writes all 40 characters, and the Dockerfile cuts them to 8.",
+      "managerFilePatterns": ["/(^|/)versions\\.env$/"],
+      "matchStrings": ["(?:^|\\n)GETH_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\nGETH_COMMIT=(?<currentDigest>[0-9a-f]{8}(?:[0-9a-f]{32})?)(?:\\n|$)"],
+      "depNameTemplate": "geth",
+      "packageNameTemplate": "ethereum/go-ethereum",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Prysm's release",
+      "managerFilePatterns": ["/(^|/)versions\\.env$/"],
+      "matchStrings": ["(?:^|\\n)PRYSM_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:\\n|$)"],
+      "depNameTemplate": "prysm",
+      "packageNameTemplate": "OffchainLabs/prysm",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -65,6 +87,13 @@
       "matchPackageNames": ["ubuntu"],
       "groupName": "Ubuntu",
       "automerge": false
+    },
+    {
+      "description": "geth and Prysm each in its own PR that a person merges, since a release can change the flags the node passes. MEV-Boost has no manager: its update also writes mev-boost.sha256, which make update does.",
+      "matchDepNames": ["geth", "prysm"],
+      "groupName": null,
+      "automerge": false,
+      "prBodyNotes": ["Read this client's release notes for added, renamed, or removed flags before merging."]
     }
   ]
 }
