@@ -53,6 +53,11 @@ dev = [
     "ty==1.4.0",
 ]
 
+[tool.uv]
+# A new resolution, a lock refresh included, takes only releases at least 7 days
+# old, the age renovate.json sets for Renovate's own updates.
+exclude-newer = "7 days"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
