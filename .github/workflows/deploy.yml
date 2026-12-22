@@ -11,7 +11,8 @@ permissions:
 
 env:
   DEPLOY_ENV: ${{ fromJSON('["dev", "prod"]')[github.ref_name == 'master'] }}
-  ARCH: arm64
+  # A pull request builds the image that make build makes, and AWS runs arm64
+  ARCH: ${{ github.event_name == 'pull_request' && 'amd64' || 'arm64' }}
   # Set AWS=true in repo variables to enable full deploy, otherwise dry-run
   AWS: ${{ vars.AWS || 'false' }}
 
