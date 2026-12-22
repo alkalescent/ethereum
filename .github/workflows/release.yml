@@ -108,7 +108,7 @@ jobs:
 
   release:
     name: Release
-    needs: version
+    needs: [version, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Needed to create the GitHub release
