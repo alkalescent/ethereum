@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 from itertools import chain
-from time import monotonic
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -794,40 +794,22 @@ time.sleep(60)
         assert monotonic() - start < 4
         assert "PREFIX last line" in capsys.readouterr().out
 
-    def test_stop_sets_kill_in_progress(self, node, mocker):
-        """Verify stop sets the kill_in_progress flag."""
-        mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch("staker.node.exit")
-
-        node.stop()
-
-        assert node.kill_in_progress is True
-
-    def test_a_second_stop_changes_nothing(self, node, mocker):
-        """The clients panic after repeated interrupts, and a snapshot would be made twice."""
-        handle = mocker.patch.object(
-            node, "_handle_gracefully", side_effect=lambda *_, **__: node.stop()
+    def test_a_stop_is_marked_before_it_signals_the_clients(self, node, mocker):
+        """From then on, main's signal handler does nothing."""
+        marks = []
+        mocker.patch.object(
+            node,
+            "_handle_gracefully",
+            side_effect=lambda **_: marks.append(node.kill_in_progress),
         )
-        leave = mocker.patch("staker.node.exit")
 
         node.stop()
 
-        handle.assert_called_once()
-        leave.assert_called_once_with(0)
-
-    def test_stop_calls_handle_gracefully(self, node, mocker):
-        """Verify stop calls handle_gracefully."""
-        mock_handle = mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch("staker.node.exit")
-
-        node.stop()
-
-        mock_handle.assert_called_once()
+        assert marks == [True]
 
     def test_stop_creates_snapshot_if_draining(self, node, mocker):
         """Test draining logic creates snapshot."""
         mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch("staker.node.exit")
         mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
         mocker.patch.object(node.snapshot, "force_create")
@@ -844,15 +826,13 @@ time.sleep(60)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
         force_create = mocker.patch.object(node.snapshot, "force_create")
 
-        with pytest.raises(SystemExit):
-            node.stop()
+        node.stop()
 
         force_create.assert_not_called()
 
     def test_stop_skips_snapshot_if_not_draining(self, node, mocker):
         """Test draining logic skip."""
         mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch("staker.node.exit")
         mocker.patch.object(node.env, "should_manage_snapshots", return_value=True)
         mocker.patch.object(node.snapshot, "instance_is_draining", return_value=False)
         mocker.patch.object(node.snapshot, "force_create")
@@ -1287,43 +1267,38 @@ class TestNodeStart:
         assert node.streams is streams
 
     @pytest.fixture
-    def stopping(self, node, mocker):
-        """Make every client end on SIGINT, and return what a signal's handler runs."""
-        mocker.patch("staker.node.exit", side_effect=SystemExit)
+    def client(self):
+        """Return a process that ends on SIGINT."""
+        process = MagicMock(stdout=ended_output())
+        process.poll.return_value = None
+        process.send_signal.side_effect = lambda _: setattr(process.poll, "return_value", 0)
+        return process
 
-        def process():
-            process = MagicMock(stdout=ended_output())
-            process.poll.return_value = None
-            process.send_signal.side_effect = lambda _: setattr(process.poll, "return_value", 0)
-            return process
-
-        return SimpleNamespace(process=process, stop=lambda *_: node.stop())
-
-    def test_a_stop_during_the_start_reaches_the_running_clients(self, node, mocker, stopping):
+    def test_a_stop_during_the_start_reaches_the_running_clients(self, node, mocker, client):
         """The beacon chain's start asks a server for a checkpoint, which can take a while."""
-        execution = stopping.process()
-        mocker.patch.object(node, "_execution", return_value=execution)
-        mocker.patch.object(node, "_consensus", side_effect=stopping.stop)
+        mocker.patch.object(node, "_execution", return_value=client)
+        mocker.patch.object(node, "_consensus", side_effect=SystemExit)
 
         with pytest.raises(SystemExit):
             node._start()
+        node.stop()
 
-        execution.send_signal.assert_called_once_with(signal.SIGINT)
+        client.send_signal.assert_called_once_with(signal.SIGINT)
 
-    def test_a_stop_during_the_vpn_wait_reaches_openvpn(self, node, mocker, stopping, tmp_path):
+    def test_a_stop_during_the_vpn_wait_reaches_openvpn(self, node, mocker, client, tmp_path):
         """On a host, a VPN left behind would keep all of its traffic."""
         mocker.patch("staker.node.VPN", True)
         creds = tmp_path / "creds"
         creds.write_text("user\npass")
-        vpn = stopping.process()
-        mocker.patch.object(node, "_vpn", return_value=(vpn, str(creds)))
+        mocker.patch.object(node, "_vpn", return_value=(client, str(creds)))
         mocker.patch("staker.node.get_public_ip", return_value="192.0.2.1")
-        mocker.patch("staker.node.sleep", side_effect=stopping.stop)
+        mocker.patch("staker.node.sleep", side_effect=SystemExit)
 
         with pytest.raises(SystemExit):
             node._start()
+        node.stop()
 
-        vpn.send_signal.assert_called_once_with(signal.SIGINT)
+        client.send_signal.assert_called_once_with(signal.SIGINT)
         assert not creds.exists()
 
 
@@ -1422,12 +1397,77 @@ class TestConsensusCheckpointFailure:
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
 def test_main_stops_the_node_on_a_signal(mocker, signum):
-    """The handlers are in place before the first client starts."""
+    """The handlers are in place before the first client starts, and act only once."""
     node = mocker.patch("staker.node.Node").return_value
+    node.kill_in_progress = False
     handlers = {}
     mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
     node.run.side_effect = lambda: handlers[signum](signum, None)
+    ended = []
 
-    main()
+    def stop():
+        node.kill_in_progress = True
+        # The clients panic after repeated interrupts, and a snapshot would be made twice
+        handlers[signum](signum, None)
+        ended.append(True)
+
+    node.stop.side_effect = stop
+
+    with pytest.raises(SystemExit) as end:
+        main()
+
+    assert end.value.code is None
+    assert ended == [True]
+
+
+def test_main_stops_the_clients_of_a_node_that_fails(mocker):
+    node = mocker.patch("staker.node.Node").return_value
+    mocker.patch("staker.node.signal.signal")
+    node.run.side_effect = RuntimeError
+
+    with pytest.raises(RuntimeError):
+        main()
 
     node.stop.assert_called_once_with()
+
+
+def test_a_stop_that_interrupts_a_print_reaches_the_clients(tmp_path):
+    """Python lets no signal handler print then. Here the print waits for a reader."""
+    client = """
+import os, signal, sys
+signal.signal(signal.SIGINT, lambda *_: sys.exit(open("stopped", "w").close()))
+while True:
+    os.write(1, b"line\\n" * 100)
+"""
+    code = f"""
+import sys
+from staker import node
+
+def start(self):
+    self._add_process(self._run_cmd([sys.executable, "-c", {client!r}]), "CLIENT")
+    return self.processes, self.streams
+
+node.Node._start = start
+node.Booster.get_relays = lambda self: []
+node.main()
+"""
+    node = subprocess.Popen(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env={**os.environ, "HOME": str(tmp_path)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    # Long enough to fill the pipe
+    sleep(3)
+
+    node.send_signal(signal.SIGTERM)
+
+    # The client doesn't have to wait until somebody reads what the node prints
+    for _ in range(100):
+        if stopped := (tmp_path / "stopped").exists():
+            break
+        sleep(0.1)
+    _, errors = node.communicate(timeout=60)
+    assert (node.returncode, errors.decode()) == (0, "")
+    assert stopped is True

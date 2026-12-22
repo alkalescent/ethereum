@@ -406,9 +406,10 @@ class Node:
             hard: If False and kill_in_progress, skip signaling.
         """
         if hard or not self.kill_in_progress:
-            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
+            # Before the message, which waits if nobody reads the node's output
             for meta in self.processes:
                 meta["process"].send_signal(sig)
+            print(f"{prefix} all processes... [{'HARD' if hard else 'SOFT'}]")
 
     def _interrupt(self, **kwargs) -> None:
         """Send SIGINT to all processes."""
@@ -729,13 +730,7 @@ class Node:
                 sleep(RESTART_WAIT)
 
     def stop(self) -> None:
-        """Stop the node gracefully and exit.
-
-        Handles graceful shutdown, creates final snapshot if draining,
-        then exits the process. A second signal changes nothing.
-        """
-        if self.kill_in_progress:
-            return
+        """Stop the node gracefully, and create a final snapshot if it is draining."""
         self.kill_in_progress = True
         stopped = self._handle_gracefully(hard=True)
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
@@ -746,7 +741,6 @@ class Node:
         ):
             self.snapshot.force_create()
             self.snapshot.update()
-        exit(0)
 
 
 def main() -> None:
@@ -756,11 +750,17 @@ def main() -> None:
     node = Node(env=env, snapshot=snapshot)
 
     def handle_signal(*_) -> None:
-        node.stop()
+        # The stop can't run in here: it prints, and Python lets no handler print while it
+        # interrupts a print. Once the stop has begun, another signal changes nothing.
+        if not node.kill_in_progress:
+            sys.exit()
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
-    node.run()
+    try:
+        node.run()
+    finally:
+        node.stop()
 
 
 if __name__ == "__main__":
