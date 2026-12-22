@@ -367,6 +367,8 @@ class Node:
 
             print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
             vpn_process.kill()
+            # This also prints what it wrote, which can say why
+            self._wait_for_exit(self.processes, self.streams)
             self.processes.pop()
             self.streams.pop()
 

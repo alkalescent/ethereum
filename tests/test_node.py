@@ -1058,6 +1058,22 @@ class TestNodeVPNWait:
         assert [vpn.kill.call_count for vpn in started] == [1] * (vpns - 1) + [0]
         assert not any(path.exists() for path in creds)
 
+    def test_a_vpn_that_never_connects_ends_and_leaves_its_last_words(self, node, mocker, capsys):
+        """Only its output says why, a refused password for example."""
+        code = "import time; print('AUTH_FAILED', flush=True); time.sleep(60)"
+        vpn = node._run_cmd([sys.executable, "-c", code])
+        assert select.select([vpn.stdout], [], [], 10)[0]
+        mocker.patch("staker.node.VPN_TIMEOUT", 0)
+        mocker.patch("staker.node.get_public_ip", return_value=self.HOST)
+        mocker.patch.object(node, "_vpn", side_effect=[(vpn, None), KeyboardInterrupt])
+
+        with pytest.raises(KeyboardInterrupt):
+            node._wait_for_vpn()
+
+        assert vpn.returncode == -signal.SIGKILL
+        assert "xxx OPENVPN__ xxx AUTH_FAILED" in capsys.readouterr().out
+        assert node.processes == node.streams == []
+
 
 class TestNodeClientProcesses:
     """Tests for Ethereum client process methods."""
