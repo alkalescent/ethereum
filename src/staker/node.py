@@ -38,7 +38,13 @@ from staker.config import (
 from staker.environment import AWSEnvironment, Environment, LocalEnvironment
 from staker.mev import Booster
 from staker.snapshot import NoOpSnapshotManager, Snapshot, SnapshotManager
-from staker.utils import colorize_log, get_checkpoint, get_checkpoint_url, get_public_ip
+from staker.utils import (
+    colorize_log,
+    get_checkpoint,
+    get_checkpoint_url,
+    get_public_ip,
+    try_public_ip,
+)
 
 home_dir = os.path.expanduser("~")
 platform = sys.platform.lower()
@@ -327,34 +333,32 @@ class Node:
         self.streams.append(PrefixedStream(stdout, prefix))
 
     def _wait_for_vpn(self) -> None:
-        """Wait for VPN connection with timeout and retry.
+        """Connect to a VPN, and wait until the public IP address has changed.
 
-        Attempts to connect to VPN, retrying indefinitely if the connection
-        times out after VPN_TIMEOUT seconds.
+        Starts another one, indefinitely, if that takes longer than VPN_TIMEOUT seconds.
         """
         start_ip = get_public_ip()
-        vpn_connected = False
 
-        while not vpn_connected:
+        while True:
             vpn_process, creds_path = self._vpn()
             self._add_process(vpn_process, "xxx OPENVPN__ xxx")
-            elapsed = 0
+            deadline = time() + VPN_TIMEOUT
 
             try:
-                while start_ip == get_public_ip() and elapsed < VPN_TIMEOUT:
+                while time() < deadline:
                     print("Waiting for VPN...")
                     sleep(VPN_TIMEOUT / 3)
-                    elapsed += VPN_TIMEOUT / 3
-                vpn_connected = start_ip != get_public_ip()
+                    # None is a tunnel that passes nothing on
+                    if try_public_ip() not in (None, start_ip):
+                        return
             finally:
                 # OpenVPN has read them, or the next one gets its own
                 self._cleanup_creds(creds_path)
 
-            if not vpn_connected:
-                print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
-                vpn_process.kill()
-                self.processes.pop()
-                self.streams.pop()
+            print(f"VPN connection timed out after {VPN_TIMEOUT}s, retrying...")
+            vpn_process.kill()
+            self.processes.pop()
+            self.streams.pop()
 
     def _start(self) -> tuple[list[ProcessMeta], list[ProcessStream]]:
         """Start all node processes.

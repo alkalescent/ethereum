@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
 import pytest
+import requests
 
 from staker.config import KILL_TIME, RESTART_WAIT, VALIDATOR_RESTART_WAIT
 from staker.environment import Environment
@@ -909,6 +910,9 @@ class TestNodeRun:
 class TestNodeVPNWait:
     """Tests for VPN connection logic."""
 
+    HOST = "192.0.2.1"
+    VPN = "198.51.100.1"
+
     @pytest.fixture
     def node(self, mocker, tmp_path):
         mocker.patch("staker.node.DOCKER", False)
@@ -917,81 +921,45 @@ class TestNodeVPNWait:
         env = MockEnvironment(logs_path=str(logs_file))
         return Node(env=env, snapshot=NoOpSnapshotManager())
 
-    def test_wait_for_vpn_success(self, node, mocker):
-        """Test VPN connection success on first try."""
-        # Need: start_ip, check in while loop, check after loop
-        mocker.patch("staker.node.get_public_ip", side_effect=["1.1.1.1", "2.2.2.2", "2.2.2.2"])
-        mocker.patch.object(node, "_vpn", return_value=(MagicMock(), "/tmp/creds"))
-        mocker.patch("staker.node.sleep")
-        mocker.patch("os.path.exists", return_value=True)
-        mocker.patch("os.unlink")
+    @pytest.mark.parametrize(
+        ("answers", "vpns"),
+        [
+            pytest.param([HOST, VPN], 1, id="connects"),
+            pytest.param([HOST, HOST, VPN], 2, id="never connects"),
+            pytest.param([HOST, requests.exceptions.Timeout(), VPN], 2, id="passes nothing on"),
+            pytest.param([HOST, "<h1>Bad Gateway</h1>", VPN], 2, id="address unknown"),
+        ],
+    )
+    def test_waits_for_a_new_address(self, node, mocker, clock, tmp_path, answers, vpns):
+        """The next VPN gets its turn after VPN_TIMEOUT, whatever the last one does."""
+        started, creds = [], []
+
+        def start():
+            started.append(MagicMock())
+            creds.append(tmp_path / f"creds {len(started)}")
+            creds[-1].write_text("user\npass")
+            return started[-1], str(creds[-1])
+
+        def get(_url, timeout):
+            """Answer with the address that the newest VPN gives, or the host's before it."""
+            answer = answers[len(started)]
+            clock.now += timeout
+            assert clock.now < 1200, "the wait has no end"
+            if isinstance(answer, Exception):
+                raise answer
+            return MagicMock(text=answer)
+
+        mocker.patch.object(node, "_vpn", side_effect=start)
+        mocker.patch("staker.utils.requests.get", side_effect=get)
+        mocker.patch("staker.utils.sleep")
 
         node._wait_for_vpn()
 
-        assert len(node.processes) == len(node.streams) == 1
-
-    def test_wait_for_vpn_waits_in_loop(self, node, mocker):
-        """Test VPN wait loop sleeps while waiting."""
-        # IP stays same for first check, changes on second
-        mocker.patch(
-            "staker.node.get_public_ip",
-            side_effect=[
-                "1.1.1.1",  # start_ip
-                "1.1.1.1",  # check 1 - same, loop continues
-                "2.2.2.2",  # check 2 - different, exit loop
-                "2.2.2.2",  # final check
-            ],
-        )
-        mocker.patch.object(node, "_vpn", return_value=(MagicMock(), "/tmp/creds"))
-        mock_sleep = mocker.patch("staker.node.sleep")
-        mocker.patch("staker.node.VPN_TIMEOUT", 6)  # 2 sleep cycles
-        mocker.patch("os.path.exists", return_value=True)
-        mocker.patch("os.unlink")
-
-        node._wait_for_vpn()
-
-        assert len(node.processes) == len(node.streams) == 1
-        mock_sleep.assert_called()
-
-    def test_wait_for_vpn_retries_on_timeout(self, node, mocker):
-        """Test VPN retries when connection times out."""
-        mock_proc1 = MagicMock()
-        mock_proc1.pid = 123
-        mock_proc2 = MagicMock()
-        mock_proc2.pid = 456
-
-        vpn_call_count = [0]
-
-        def mock_vpn():
-            vpn_call_count[0] += 1
-            proc = mock_proc1 if vpn_call_count[0] == 1 else mock_proc2
-            return proc, f"/tmp/creds_{vpn_call_count[0]}"
-
-        # IP stays same for first VPN attempt (triggers timeout),
-        # then changes on second attempt
-        ip_call_count = [0]
-
-        def mock_get_ip():
-            ip_call_count[0] += 1
-            # First 5 calls all return same IP (start + while loop + after loop check)
-            # Then return different IP for second VPN attempt
-            if ip_call_count[0] <= 5:
-                return "1.1.1.1"
-            return "2.2.2.2"
-
-        mocker.patch("staker.node.get_public_ip", side_effect=mock_get_ip)
-        mocker.patch.object(node, "_vpn", side_effect=mock_vpn)
-        mocker.patch("staker.node.sleep")
-        mocker.patch("staker.node.VPN_TIMEOUT", 0)  # Immediate timeout
-        mocker.patch("os.path.exists", return_value=True)
-        mock_unlink = mocker.patch("os.unlink")
-
-        node._wait_for_vpn()
-
-        assert len(node.processes) == len(node.streams) == 1
-        mock_proc1.kill.assert_called_once()
-        # Verify credentials were cleaned up
-        mock_unlink.assert_called()
+        assert len(started) == vpns
+        assert [meta["process"] for meta in node.processes] == [started[-1]]
+        assert len(node.streams) == 1
+        assert [vpn.kill.call_count for vpn in started] == [1] * (vpns - 1) + [0]
+        assert not any(path.exists() for path in creds)
 
 
 class TestNodeClientProcesses:

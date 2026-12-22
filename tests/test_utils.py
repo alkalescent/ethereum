@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from staker.utils import colorize_log, get_checkpoint, get_public_ip
+from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_checkpoint, get_public_ip
 
 
 class TestColorizeLog:
@@ -74,47 +74,26 @@ class TestGetPublicIp:
 
         assert result == "1.2.3.4"
 
-    def test_retries_on_failure(self, mocker):
-        # First call fails, second succeeds
-        mock_response = MagicMock()
-        mock_response.text = "5.6.7.8"
+    @pytest.mark.parametrize(
+        "failure",
+        [requests.exceptions.ConnectionError("Connection error"), "<h1>Bad Gateway</h1>", ""],
+    )
+    def test_asks_the_other_domain_and_then_again(self, mocker, failure):
+        """An answer that is no address counts as a failure."""
 
-        mocker.patch(
+        def answer(text):
+            return text if isinstance(text, Exception) else MagicMock(text=text)
+
+        get = mocker.patch(
             "staker.utils.requests.get",
-            side_effect=[
-                requests.exceptions.RequestException("Connection error"),
-                mock_response,
-            ],
+            side_effect=[answer(failure), answer(failure), answer(failure), answer("5.6.7.8\n")],
         )
-        mock_print = mocker.patch("builtins.print")
         mock_sleep = mocker.patch("staker.utils.sleep")
 
-        result = get_public_ip()
-
-        assert result == "5.6.7.8"
-        mock_print.assert_called_once()
-        assert "trying alternate" in str(mock_print.call_args)
+        assert get_public_ip() == "5.6.7.8"
+        urls = [f"https://{domain}" for domain in IP_CHECK_DOMAINS]
+        assert [call.args[0] for call in get.call_args_list] == urls * 2
         mock_sleep.assert_called_once_with(1)
-
-    def test_alternates_domains(self, mocker):
-        # Both domains fail once each, then second succeeds
-        mock_response = MagicMock()
-        mock_response.text = "9.10.11.12"
-
-        mocker.patch(
-            "staker.utils.requests.get",
-            side_effect=[
-                requests.exceptions.RequestException("Fail 1"),
-                requests.exceptions.RequestException("Fail 2"),
-                mock_response,
-            ],
-        )
-        mocker.patch("builtins.print")
-        mocker.patch("staker.utils.sleep")
-
-        result = get_public_ip()
-
-        assert result == "9.10.11.12"
 
 
 class TestGetCheckpoint:
