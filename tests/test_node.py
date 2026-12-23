@@ -249,10 +249,12 @@ class TestNodeValidatorRestart:
         '(( _VALIDATION )) level=error msg="Could not create validator runner" '
         'error="could not determine if beacon node synced"'
     )
+    # As Prysm writes it: it colors its log in a pipe as well
     DOPPELGANGER = (
-        '(( _VALIDATION )) level=error msg="Could not create validator runner" '
-        'error="could not succeed with doppelganger check: Duplicate instances exists in the '
-        'network for validator keys: [0x8000]"'
+        "(( _VALIDATION )) \x1b[90m[2026-12-22 17:00:00.00]\x1b[0m \x1b[31mERROR\x1b[0m"
+        "\x1b[36m client:\x1b[0m Could not create validator runner \x1b[31merror\x1b[0m="
+        "could not succeed with doppelganger check: Duplicate instances exists in the network "
+        "for validator keys: [0x8000]"
     )
     # What the same check says without an answer, as when a stop ends it
     UNFINISHED_CHECK = (
@@ -989,6 +991,14 @@ class TestNodeClientProcesses:
         call_args = mock_run.call_args[0][0]
         assert any("checkpoint-sync-url" in arg for arg in call_args)
         assert "--weak-subjectivity-checkpoint=0xabc:123" in call_args
+
+    def test_consensus_waits_for_a_proposal_before_it_stops(self, node, mocker):
+        """A validator that is due to propose a block needs its beacon node until then."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
+        node._consensus()
+
+        assert "--postpone-shutdown-for-proposals" in mock_run.call_args[0][0]
 
     def test_validation_includes_enable_builder(self, node, mocker):
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
