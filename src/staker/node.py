@@ -52,7 +52,7 @@ console = Console(highlight=False)
 print = console.print
 
 VALIDATION_PREFIX = "(( _VALIDATION ))"
-# Prysm's validator logs this when its startup checks fail, then stays up without validating.
+# Prysm's validator logs this when its startup checks fail, and then ends.
 RUNNER_FAILURE = "Could not create validator runner"
 # The cause it gives when another validator signed with the same keys. Its check can also
 # end without an answer, and then the next start checks again before anything is signed.
@@ -507,13 +507,13 @@ class Node:
         )
 
     def _restart_stuck_validator(self, logs: list[str | None]) -> bool:
-        """Restart the validator once it has sat idle long enough after a failed start.
+        """Restart the validator if it is still up long after a failed start.
 
-        When a startup check fails, Prysm's validator logs RUNNER_FAILURE and stays up
-        without validating or retrying, so no process dies and the node never restarts
-        it. A failed doppelganger check halts the validator instead. That check reads
-        the current epoch and the two before it, so the restart waits
-        VALIDATOR_RESTART_WAIT seconds for the old validator's last ones to pass.
+        When a startup check fails, Prysm's validator logs RUNNER_FAILURE and ends, and the
+        run loop then starts all clients again. One that hangs on its way out would neither
+        validate nor end, so it is restarted here. The doppelganger check reads the current
+        epoch and the two before it, so the restart waits VALIDATOR_RESTART_WAIT seconds
+        for the old validator's last ones to pass.
 
         Args:
             logs: List of log lines to check.
@@ -525,7 +525,7 @@ class Node:
             for log in logs:
                 if log and log.startswith(VALIDATION_PREFIX) and RUNNER_FAILURE in log:
                     self.runner_failed_at = monotonic()
-                    print(f"Validator runner failed, restarting it in {VALIDATOR_RESTART_WAIT}s...")
+                    print(f"Validator runner failed, restart within {VALIDATOR_RESTART_WAIT}s...")
                     break
         failed_at = self.runner_failed_at
         if failed_at is None or monotonic() - failed_at < VALIDATOR_RESTART_WAIT:

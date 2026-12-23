@@ -243,7 +243,7 @@ class TestNodeErrorHandling:
 
 
 class TestNodeValidatorRestart:
-    """Tests for a validator that stays up after a failed start."""
+    """Tests for a validator whose start failed, and for the halt."""
 
     FAILURE = (
         '(( _VALIDATION )) level=error msg="Could not create validator runner" '

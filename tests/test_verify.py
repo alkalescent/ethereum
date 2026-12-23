@@ -96,7 +96,7 @@ class TestVerify:
 
 
 def test_the_image_checks_the_messages_that_the_node_reads():
-    """A validator that words them in another way would sit idle, and never be halted."""
+    """The node would never halt a validator that words them in another way."""
     dockerfile = (ROOT / "Dockerfile").read_text()
 
     [messages] = re.findall(r"(?s)for MESSAGE in (.+?); do", dockerfile)
