@@ -199,7 +199,7 @@ An ordinary restart needs no wait. The database protects the keys from signing t
 
 ## 🔔 Outside Notice
 
-The node can't report that its own machine is off, so a service outside can do it. With an address in `PING_URL`, the node requests that address every five minutes while all its clients run, the validator isn't idle after a failed start, and no `HALTED` file exists. The service tells you when the pings stop. To set it up:
+The node can't report that its own machine is off, so a service outside can do it. With an address in `PING_URL`, the node requests that address every five minutes while all its clients run and the validator isn't halted. The service tells you when the pings stop. To set it up:
 
 1. Make a free account with a service that watches for missed pings. It may call them heartbeats, or cron job monitoring.
 2. Add a check there with a period of 5 minutes and a grace time of 15 minutes, and choose how it tells you.
@@ -211,7 +211,7 @@ A notice of missed pings means one of these:
 - The machine is off, asleep, or without internet.
 - The node doesn't run. After a reboot, it stays off until `make run`.
 - A client keeps ending within five minutes of its start.
-- The validator is halted, or its last start failed. The node's log says which.
+- The validator is halted. The node's log then says `VALIDATOR HALTED`.
 
 A long stop of your own, such as the wait before a first start, brings a notice as well. Pings don't show that the beacon node is in sync or that the validator attests. A failed ping is a line in the log that gives the kind of error and never the address. `make deploy` doesn't pass the setting on.
 
