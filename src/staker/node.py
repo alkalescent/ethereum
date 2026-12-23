@@ -566,10 +566,10 @@ class Node:
             self._add_process(self._validation(), VALIDATION_PREFIX)
 
     def _ping(self) -> None:
-        """Ping PING_URL every PING_INTERVAL seconds, unless the validator is halted or idle.
+        """Ping PING_URL every PING_INTERVAL seconds, but not for a validator that is off.
 
         The service behind the address tells the owner when pings are missing. The run loop
-        calls this only while every client runs.
+        calls this only while every client runs, and ping() asks if they are in sync.
         """
         if not PING_URL or monotonic() - self.pinged_at < PING_INTERVAL:
             return
