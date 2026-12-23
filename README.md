@@ -204,7 +204,8 @@ The node can't report that its own machine is off, so a service outside can do i
 1. Make a free account with a service that watches for missed pings. It may call them heartbeats, or cron job monitoring.
 2. Add a check there with a period of 5 minutes and a grace time of 15 minutes, and choose how it tells you.
 3. Add the check's address to `config.env`, in quotes: `PING_URL="https://..."`. Keep it private, since anyone who has it can send pings in the node's place.
-4. Restart the node with `make kill` and `make run`. The first ping comes after five minutes.
+4. Restart the node with `make kill` and `make run`.
+5. Look at the check after ten minutes. It must show a ping. A service can accept a wrong address without an error, and may warn only after a first ping.
 
 A notice of missed pings means one of these:
 
@@ -212,6 +213,9 @@ A notice of missed pings means one of these:
 - The node doesn't run. After a reboot, it stays off until `make run`.
 - A client keeps ending within five minutes of its start.
 - The validator is halted. The node's log then says `VALIDATOR HALTED`.
+- The service is down, the check's address has changed, or the route to it fails. The validator goes on signing all the same.
+
+**A notice never proves that the validator is off.** Make sure on the machine itself before you start another copy with the same keys.
 
 A long stop of your own, such as the wait before a first start, brings a notice as well. Pings don't show that the beacon node is in sync or that the validator attests. A failed ping is a line in the log that gives the kind of error and never the address. `make deploy` doesn't pass the setting on.
 
