@@ -174,6 +174,15 @@ class TestPing:
         assert requests_seen[0].startswith(b"GET /secret HTTP/1.1\r\n")
         assert capfd.readouterr() == (printed, "")
 
+    def test_a_service_that_never_answers_does_not_hold_a_ping(self, mocker, capsys):
+        """Without a time limit, each ping would leave one more thread behind."""
+        request = mocker.patch("staker.utils.urlopen", side_effect=TimeoutError)
+
+        ping("https://ping.example/secret")
+
+        assert request.call_args.kwargs == {"timeout": 10}
+        assert capsys.readouterr().out == "The ping failed: TimeoutError\n"
+
     @pytest.mark.parametrize(
         ("address", "error"),
         [
