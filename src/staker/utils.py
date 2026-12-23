@@ -49,8 +49,32 @@ def get_public_ip() -> str:
     return address
 
 
+def is_in_sync() -> bool:
+    """Ask the beacon node whether it and Geth follow the chain, and print why they don't.
+
+    Its /eth/v1/node/health isn't enough: that one also reports a success while the node is
+    behind, and while the head stands still, as after a fork that the clients don't know.
+
+    Returns:
+        True if they do.
+    """
+    try:
+        response = requests.get("http://127.0.0.1:3500/eth/v1/node/syncing", timeout=10)
+        response.raise_for_status()
+        state = response.json()["data"]
+        # A head that is two epochs of 32 slots old stands still
+        behind = int(state["sync_distance"]) >= 2 * 32
+        if behind or state["is_syncing"] or state["is_optimistic"] or state["el_offline"]:
+            print(f"No ping, since the node isn't in sync: {state}")
+            return False
+    except Exception as e:
+        print(f"No ping, since the beacon node gave no answer: {type(e).__name__}")
+        return False
+    return True
+
+
 def ping(url: str) -> None:
-    """Request an address, and drop the answer.
+    """Request an address if the node is in sync, and drop the answer.
 
     A failure prints only its kind, since the text of an error can have the address. The
     requests library can log it too, in a warning, so this uses Python's own.
@@ -58,6 +82,8 @@ def ping(url: str) -> None:
     Args:
         url: The address, which must not be in the log.
     """
+    if not is_in_sync():
+        return
     try:
         # Some services refuse the library's own agent
         with urlopen(Request(url, headers={"User-Agent": "staker"}), timeout=10):

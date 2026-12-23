@@ -96,6 +96,57 @@ class TestGetCheckpoint:
 class TestPing:
     """Tests for ping function."""
 
+    IN_SYNC = {
+        "head_slot": "13400000",
+        "sync_distance": "0",
+        "is_syncing": False,
+        "is_optimistic": False,
+        "el_offline": False,
+    }
+
+    @pytest.fixture(autouse=True)
+    def beacon_node(self, mocker):
+        """Answer for a beacon node that is in sync."""
+        get = mocker.patch("staker.utils.requests.get")
+        get.return_value.json.return_value = {"data": self.IN_SYNC}
+        return get
+
+    @pytest.mark.parametrize(
+        ("state", "pinged"),
+        [
+            pytest.param({}, True, id="in sync"),
+            pytest.param({"sync_distance": "63"}, True, id="missed blocks"),
+            pytest.param({"is_syncing": True}, False, id="behind"),
+            pytest.param({"is_optimistic": True}, False, id="optimistic"),
+            pytest.param({"el_offline": True}, False, id="Geth offline"),
+            pytest.param({"sync_distance": "64"}, False, id="head stands still"),
+        ],
+    )
+    def test_pings_only_while_the_node_is_in_sync(self, mocker, capsys, beacon_node, state, pinged):
+        state = self.IN_SYNC | state
+        beacon_node.return_value.json.return_value = {"data": state}
+        request = mocker.patch("staker.utils.urlopen")
+
+        ping("https://ping.example/secret")
+
+        beacon_node.assert_called_once_with("http://127.0.0.1:3500/eth/v1/node/syncing", timeout=10)
+        assert request.called is pinged
+        printed = "" if pinged else f"No ping, since the node isn't in sync: {state}\n"
+        assert capsys.readouterr().out == printed
+
+    @pytest.mark.parametrize("error", [requests.ConnectionError, requests.HTTPError])
+    def test_no_answer_from_the_beacon_node_sends_no_ping(self, mocker, capsys, beacon_node, error):
+        refused = error is requests.ConnectionError
+        call = beacon_node if refused else beacon_node.return_value.raise_for_status
+        call.side_effect = error("not an answer")
+        request = mocker.patch("staker.utils.urlopen")
+
+        ping("https://ping.example/secret")
+
+        request.assert_not_called()
+        expected = f"No ping, since the beacon node gave no answer: {error.__name__}\n"
+        assert capsys.readouterr().out == expected
+
     @pytest.mark.parametrize(
         ("answer", "printed"),
         [
