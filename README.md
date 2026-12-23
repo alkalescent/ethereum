@@ -181,6 +181,8 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 2. Delete the `HALTED` file as root: `sudo rm ~/.eth2validators/HALTED`.
 3. Restart the node with `make kill` and `make run`.
 
+To halt the validator yourself, make the file: `sudo touch ~/.eth2validators/HALTED`. The node then stops the validator at once, and the same three steps end the halt.
+
 A check can also end without an answer, for example when the beacon node ends. That halts nothing: the validator ends before it signs, the node starts its clients again, and the check runs again.
 
 ### First Start

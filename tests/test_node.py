@@ -476,6 +476,30 @@ class TestNodeValidatorRestart:
         assert node.processes == others
         assert [stream.prefix for stream in node.streams] == [meta["prefix"] for meta in others]
 
+    def test_run_stops_the_validator_once_a_person_makes_the_halt_file(
+        self, node, mocker, clock, clients, capsys
+    ):
+        """The file must not wait for the next restart, while the validator goes on signing."""
+        self._running(node)
+        others = [node.processes[i] for i in (0, 1, 3)]
+        validator = node.processes[2]["process"]
+        validator.send_signal.side_effect = lambda _: setattr(validator.poll, "return_value", 0)
+
+        def batches():
+            yield [None]
+            validator.send_signal.assert_not_called()
+            os.makedirs(os.path.dirname(node.halt_file))
+            open(node.halt_file, "w").close()
+            for _ in range(3):
+                yield [None]
+
+        self._run(node, mocker, batches())
+
+        clients.validation.assert_not_called()
+        validator.send_signal.assert_called_once_with(signal.SIGINT)
+        assert node.processes == others
+        assert capsys.readouterr().out.count("VALIDATOR HALTED") == 1
+
     def test_start_leaves_a_halted_validator_out(self, node, mocker, clients, home):
         """The halt file keeps the validator off in a new process of the node as well."""
         os.makedirs(node.prysm_wallet_dir)
@@ -660,6 +684,7 @@ class TestNodePing:
             process = MagicMock(returncode=1)
             process.poll.side_effect = lambda: None if clock.now < ends_at else 1
             node.processes = [{"process": process, "prefix": "(( _VALIDATION ))"}]
+            node.streams = [MagicMock(prefix="(( _VALIDATION ))", closed=True)]
 
         def stream_logs(_streams):
             if clock.now >= end:

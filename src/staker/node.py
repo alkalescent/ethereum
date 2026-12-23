@@ -506,9 +506,9 @@ class Node:
                 failure = f"Could not write {self.halt_file}, so a restart would end the halt: {e}"
                 print(Text(failure, style="bright_red"))
         print(
-            "[bright_red]VALIDATOR HALTED: its doppelganger check failed, so another "
-            "validator may be running with the same keys. Make sure that none is, delete "
-            f"{self.halt_file}, and restart the node.[/bright_red]"
+            "[bright_red]VALIDATOR HALTED: another validator may be running with the same "
+            f"keys. Make sure that none is, delete {self.halt_file}, and restart the "
+            "node.[/bright_red]"
         )
 
     def _restart_stuck_validator(self, logs: list[str | None]) -> bool:
@@ -573,8 +573,7 @@ class Node:
         """
         if not PING_URL or monotonic() - self.pinged_at < PING_INTERVAL:
             return
-        idle = self.validator_halted or self.runner_failed_at is not None
-        if idle or os.path.exists(self.halt_file):
+        if self.validator_halted or self.runner_failed_at is not None:
             return
         self.pinged_at = monotonic()
         try:
@@ -685,7 +684,9 @@ class Node:
                     break
                 if self._backfilling_failed(logs):
                     break
-                if check_failed:
+                # A person can make halt_file while the validator runs
+                by_hand = not self.validator_halted and self._is_halted()
+                if check_failed or by_hand:
                     self._restart_validator()
                 elif self.validator_halted:
                     if monotonic() - self.halt_shown_at >= EPOCH:
