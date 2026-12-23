@@ -174,11 +174,13 @@ Before each start of the clients, the node tests all of them and leaves out thos
 
 ## 🛑 Validator Halt
 
-Each time the validator starts, Prysm's doppelganger check looks for another validator that signed with the same keys in the last three epochs. A key that is added later is checked before its first duty. If a check fails for any key, the node stops the validator for all of them, keeps the other clients running, and writes a `HALTED` file beside the wallet folder (`~/.eth2validators/HALTED` with `make run`). The validator then stays off, through restarts as well, until you:
+Each time the validator starts, Prysm's doppelganger check looks for another validator that signed with the same keys in the last three epochs. A key that is added later is checked before its first duty. If a check finds one for any key, the node stops the validator for all of them, keeps the other clients running, and writes a `HALTED` file beside the wallet folder (`~/.eth2validators/HALTED` with `make run`). The validator then stays off, through restarts as well, until you:
 
 1. Make sure that no other validator runs with the same keys.
 2. Delete the `HALTED` file as root: `sudo rm ~/.eth2validators/HALTED`.
 3. Restart the node with `make kill` and `make run`.
+
+A check can also end without an answer, for example when the beacon node ends. That halts nothing: the validator ends before it signs, the node starts its clients again, and the check runs again.
 
 ### First Start
 

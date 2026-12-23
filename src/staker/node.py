@@ -54,8 +54,9 @@ print = console.print
 VALIDATION_PREFIX = "(( _VALIDATION ))"
 # Prysm's validator logs this when its startup checks fail, then stays up without validating.
 RUNNER_FAILURE = "Could not create validator runner"
-# The cause it gives when another validator signed with the same keys, or may have.
-DOPPELGANGER_FAILURE = "doppelganger check"
+# The cause it gives when another validator signed with the same keys. Its check can also
+# end without an answer, and then the next start checks again before anything is signed.
+DOPPELGANGER_FAILURE = "Duplicate instances exists in the network"
 # What it logs when another validator signs with a key that was added while it ran. It then
 # leaves that key out, but only until its next start.
 RELOADED_DOPPELGANGER = "Doppelganger detected for reloaded key"
@@ -450,19 +451,19 @@ class Node:
         return any(log and "Beacon backfilling failed" in log for log in logs)
 
     def _halt_on_doppelganger(self, logs: list[str | None]) -> bool:
-        """Halt the validator when its doppelganger check has failed.
+        """Halt the validator when its doppelganger check has found another one.
 
-        The check fails when another validator has signed with the same keys in the last
-        three epochs. A key that is added later gets a check of its own. A new check passes
-        as soon as the other one has been quiet for as long, and if that one then signs
-        again, the two get the keys slashed. So the validator stays off until a person has
-        deleted halt_file and restarted the node.
+        The check looks for one that signed with the same keys in the last three epochs. A
+        key that is added later gets a check of its own. A new check passes as soon as the
+        other one has been quiet for as long, and if that one then signs again, the two get
+        the keys slashed. So the validator stays off until a person has deleted halt_file
+        and restarted the node.
 
         Args:
             logs: List of log lines to check.
 
         Returns:
-            True if a line reports a failed check.
+            True if a line reports another validator.
         """
         for log in logs:
             if (
@@ -590,8 +591,7 @@ class Node:
         """Wait up to KILL_TIME for processes to end, and print all that they write.
 
         A process whose pipe is full waits for a reader, so without one it can't end. The
-        run loop never sees these lines, so a failed doppelganger check is looked for here
-        as well.
+        run loop never sees these lines, so a doppelganger is looked for here as well.
 
         Args:
             processes: List of process metadata dicts.
