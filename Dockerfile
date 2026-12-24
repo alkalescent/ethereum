@@ -134,6 +134,9 @@ RUN if [ "${VPN}" = "true" ]; then \
 
 COPY src/staker src/staker
 ENV PYTHONPATH="${ETH_DIR}/src"
+# An update of a client can drop a flag that the node passes, and then it would not start
+COPY scripts/flags.py scripts/flags.py
+RUN DOCKER=true ETH_ADDR=0x0 .venv/bin/python scripts/flags.py
 EXPOSE 30303/tcp 30303/udp 13000/tcp 13000/udp 12000/udp
 ENTRYPOINT [".venv/bin/python", "-m", "staker.node"]
 
