@@ -81,8 +81,8 @@ ENV PATH="${PATH}:${EXEC_DIR}"
 
 # Download prysm (consensus)
 # PRYSM_SIGNER is the key in Prysm's own https://github.com/OffchainLabs/prysm/blob/develop/prysm.sh
-# The node finds a validator whose doppelganger check found another one by the messages below
-# in its log, so a version that words them in another way must not build
+# The node finds a validator whose doppelganger check found another one, and one that attests,
+# by the messages below in its log, so a version that words them in another way must not build
 ARG PRYSM_VERSION
 ARG PRYSM_SIGNER="0AE0051D647BA3C1A917AF4072E33E4DF1A5036E"
 RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_VERSION}" && \
@@ -102,7 +102,7 @@ RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_
     curl -fLo prysmctl.sig "${PRYSMCTL_URL}.sig" && \
     verify "${PRYSM_SIGNER}" beacon-chain validator prysmctl && \
     for MESSAGE in "Could not create validator runner" "Duplicate instances exists in the network" \
-            "Doppelganger detected for reloaded key"; do \
+            "Doppelganger detected for reloaded key" "Previous epoch aggregated voting summary"; do \
         grep -qF "${MESSAGE}" validator || { echo "The validator no longer says: ${MESSAGE}"; exit 1; }; \
     done && \
     rm ./*.sig && \

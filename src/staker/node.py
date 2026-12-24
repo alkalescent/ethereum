@@ -23,6 +23,7 @@ from rich.console import Console
 from rich.text import Text
 
 from staker.config import (
+    ATTESTATION_WAIT,
     AWS,
     DEV,
     DOCKER,
@@ -63,6 +64,9 @@ DOPPELGANGER_FAILURE = "Duplicate instances exists in the network"
 # What it logs when another validator signs with a key that was added while it ran. It then
 # leaves that key out, but only until its next start.
 RELOADED_DOPPELGANGER = "Doppelganger detected for reloaded key"
+# What it logs at the end of an epoch if the chain has counted an attestation of the epoch
+# before for one of its keys.
+ATTESTATION_COUNTED = "Previous epoch aggregated voting summary"
 
 
 class PrefixedStream:
@@ -164,6 +168,7 @@ class Node:
         self.unsaved_halt: str | None = None
         self.halt_shown_at = float("-inf")
         self.pinged_at = float("-inf")
+        self.attested_at: float | None = None
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
@@ -546,17 +551,29 @@ class Node:
         if not self._is_halted():
             self._add_process(self._validation(), VALIDATION_PREFIX)
 
-    def _ping(self) -> None:
+    def _ping(self, logs: list[str | None]) -> None:
         """Ping PING_URL every PING_INTERVAL seconds, but not for a validator that is off.
 
         The service behind the address tells the owner when pings are missing. The run loop
-        calls this only while every client runs, and ping() asks if they are in sync.
+        calls this only while every client runs, and ping() asks if they are in sync. Once
+        the chain has counted an attestation, the next ones must follow as well. Before the
+        first, the keys may still wait for their activation.
+
+        Args:
+            logs: List of log lines to check.
         """
+        if any(
+            log and log.startswith(VALIDATION_PREFIX) and ATTESTATION_COUNTED in log for log in logs
+        ):
+            self.attested_at = monotonic()
         if not PING_URL or monotonic() - self.pinged_at < PING_INTERVAL:
             return
         if self.validator_halted or self.runner_failed_at is not None:
             return
         self.pinged_at = monotonic()
+        if self.attested_at is not None and monotonic() - self.attested_at > ATTESTATION_WAIT:
+            print("No ping, since the chain has counted no attestation for over an hour")
+            return
         try:
             # In a thread, since the run loop can't wait: it reads what the clients write
             Thread(target=ping, args=(PING_URL,), daemon=True).start()
@@ -676,7 +693,7 @@ class Node:
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(self.processes):
                     break
-                self._ping()
+                self._ping(logs)
 
             uptime = monotonic() - started_at
             while not self._handle_gracefully():

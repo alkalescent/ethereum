@@ -6,7 +6,7 @@ import select
 import signal
 import subprocess
 import sys
-from itertools import chain, repeat
+from itertools import chain, pairwise, repeat
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -16,6 +16,7 @@ import pytest
 import requests
 
 from staker.config import (
+    ATTESTATION_WAIT,
     EPOCH,
     KILL_TIME,
     PING_INTERVAL,
@@ -658,6 +659,11 @@ class TestNodePing:
     """Tests for the pings that tell a service outside that the node is well."""
 
     ADDRESS = "https://ping.example/secret"
+    # What the validator writes at the end of an epoch, if the chain has counted an attestation
+    COUNTED = (
+        "(( _VALIDATION )) [2026-12-24 12:00:23]  INFO client: Previous epoch aggregated voting "
+        "summary attestationInclusionPct=100% averageInactivityScore=0 epoch=412345"
+    )
 
     @pytest.fixture(autouse=True)
     def address(self, mocker):
@@ -675,9 +681,13 @@ class TestNodePing:
         mocker.patch("staker.node.Thread", side_effect=thread)
         return times
 
-    def _run(self, node, mocker, clock, seconds, uptime=10_000):
-        """Run the node for a time, with silent clients that end after their uptime."""
+    def _run(self, node, mocker, clock, seconds, uptime=10_000, lines=()):
+        """Run the node for a time, with clients that end after their uptime.
+
+        They write only the lines, each given with the seconds after which it comes.
+        """
         end = clock.now + seconds
+        lines = [(clock.now + after, line) for after, line in lines]
 
         def start():
             ends_at = clock.now + uptime
@@ -689,7 +699,9 @@ class TestNodePing:
         def stream_logs(_streams):
             if clock.now >= end:
                 raise KeyboardInterrupt
-            return []
+            ready = [line for at, line in lines if at <= clock.now]
+            del lines[: len(ready)]
+            return ready
 
         mocker.patch.object(node.booster, "get_relays", return_value=[])
         mocker.patch.object(node, "_start", side_effect=start)
@@ -724,6 +736,75 @@ class TestNodePing:
         self._run(node, mocker, clock, 3 * PING_INTERVAL)
 
         assert pings == []
+
+    def test_pings_stop_when_the_attestations_do(self, node, mocker, clock, pings, capsys):
+        """A validator can run, and the node be in sync, while the chain gets no attestation."""
+        started_at = clock.now
+        last = 2 * EPOCH
+
+        self._run(
+            node,
+            mocker,
+            clock,
+            last + ATTESTATION_WAIT + 3 * PING_INTERVAL,
+            lines=[(EPOCH, self.COUNTED), (last, self.COUNTED)],
+        )
+
+        assert pings
+        assert pings[-1] <= started_at + last + ATTESTATION_WAIT < pings[-1] + PING_INTERVAL
+        assert capsys.readouterr().out.count("No ping, since the chain has counted no") == 3
+
+    def test_a_counted_attestation_brings_the_pings_back(self, node, mocker, clock, pings):
+        started_at = clock.now
+        back = 2 * ATTESTATION_WAIT
+
+        self._run(
+            node,
+            mocker,
+            clock,
+            back + PING_INTERVAL,
+            lines=[(EPOCH, self.COUNTED), (back, self.COUNTED)],
+        )
+
+        assert pings[-1] >= started_at + back
+        assert max(later - at for at, later in pairwise(pings)) > PING_INTERVAL
+
+    def test_clients_that_end_before_they_attest_stop_the_pings(self, node, mocker, clock, pings):
+        """Each start gets a ping if the clients last for an interval, so pings hid it."""
+        started_at = clock.now
+
+        self._run(
+            node,
+            mocker,
+            clock,
+            2 * ATTESTATION_WAIT,
+            uptime=PING_INTERVAL + 60,
+            lines=[(EPOCH / 2, self.COUNTED)],
+        )
+
+        assert node._start.call_count > 10
+        assert pings
+        assert pings[-1] <= started_at + EPOCH / 2 + ATTESTATION_WAIT
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            pytest.param(None, id="silent"),
+            pytest.param(COUNTED.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"), id="other"),
+        ],
+    )
+    def test_a_validator_that_waits_for_its_activation_is_pinged(
+        self, node, mocker, clock, pings, line
+    ):
+        self._run(
+            node,
+            mocker,
+            clock,
+            2 * ATTESTATION_WAIT + 10,
+            lines=[(EPOCH, line)],
+        )
+
+        assert len(pings) == 2 * ATTESTATION_WAIT // PING_INTERVAL
 
     def test_without_an_address_nothing_is_sent(self, node, mocker, clock, pings):
         mocker.patch("staker.node.PING_URL", "")

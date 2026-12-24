@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from staker.node import DOPPELGANGER_FAILURE, RELOADED_DOPPELGANGER, RUNNER_FAILURE
+from staker.node import (
+    ATTESTATION_COUNTED,
+    DOPPELGANGER_FAILURE,
+    RELOADED_DOPPELGANGER,
+    RUNNER_FAILURE,
+)
 
 ROOT = Path(__file__).parents[1]
 
@@ -100,7 +105,12 @@ def test_the_image_checks_the_messages_that_the_node_reads():
     dockerfile = (ROOT / "Dockerfile").read_text()
 
     [messages] = re.findall(r"(?s)for MESSAGE in (.+?); do", dockerfile)
-    for message in (RUNNER_FAILURE, DOPPELGANGER_FAILURE, RELOADED_DOPPELGANGER):
+    for message in (
+        RUNNER_FAILURE,
+        DOPPELGANGER_FAILURE,
+        RELOADED_DOPPELGANGER,
+        ATTESTATION_COUNTED,
+    ):
         assert message in messages
 
 
