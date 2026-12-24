@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Iterator
 from glob import glob
 from random import choice
+from threading import Thread
 from time import monotonic, sleep
 from typing import IO, TypedDict
 
@@ -29,6 +30,8 @@ from staker.config import (
     ETH_ADDR,
     KILL_TIME,
     MAX_LOG_BYTES,
+    PING_INTERVAL,
+    PING_URL,
     RESTART_WAIT,
     SNAPSHOT_DAYS,
     VALIDATOR_RESTART_WAIT,
@@ -42,6 +45,7 @@ from staker.utils import (
     colorize_log,
     get_checkpoint_url,
     get_public_ip,
+    ping,
     try_public_ip,
 )
 
@@ -159,6 +163,7 @@ class Node:
         self.validator_halted = False
         self.unsaved_halt: str | None = None
         self.halt_shown_at = float("-inf")
+        self.pinged_at = float("-inf")
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
 
@@ -176,8 +181,8 @@ class Node:
             The subprocess.Popen handle.
         """
         print(f"Running cmd: {' '.join(cmd)}")
-        # The VPN's password and, in AWS, the address of the task role's keys
-        secrets = ("VPN_", "AWS_")
+        # The VPN's password, the ping's address and, in AWS, the one of the task role's keys
+        secrets = ("VPN_", "PING_", "AWS_")
         env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
         process = subprocess.Popen(
             cmd,
@@ -482,9 +487,9 @@ class Node:
                 failure = f"Could not write {self.halt_file}, so a restart would end the halt: {e}"
                 print(Text(failure, style="bright_red"))
         print(
-            "[bright_red]VALIDATOR HALTED: its doppelganger check failed, so another "
-            "validator may be running with the same keys. Make sure that none is, delete "
-            f"{self.halt_file}, and restart the node.[/bright_red]"
+            "[bright_red]VALIDATOR HALTED: another validator may be running with the same "
+            f"keys. Make sure that none is, delete {self.halt_file}, and restart the "
+            "node.[/bright_red]"
         )
 
     def _restart_stuck_validator(self, logs: list[str | None]) -> bool:
@@ -540,6 +545,23 @@ class Node:
         del self.processes[index], self.streams[index]
         if not self._is_halted():
             self._add_process(self._validation(), VALIDATION_PREFIX)
+
+    def _ping(self) -> None:
+        """Ping PING_URL every PING_INTERVAL seconds, but not for a validator that is off.
+
+        The service behind the address tells the owner when pings are missing. The run loop
+        calls this only while every client runs, and ping() asks if they are in sync.
+        """
+        if not PING_URL or monotonic() - self.pinged_at < PING_INTERVAL:
+            return
+        if self.validator_halted or self.runner_failed_at is not None:
+            return
+        self.pinged_at = monotonic()
+        try:
+            # In a thread, since the run loop can't wait: it reads what the clients write
+            Thread(target=ping, args=(PING_URL,), daemon=True).start()
+        except RuntimeError as e:
+            print(f"The ping failed: {e}")
 
     def _all_processes_are_dead(self, processes: list[ProcessMeta]) -> bool:
         """Check if all processes have terminated.
@@ -631,7 +653,8 @@ class Node:
             self.most_recent = self.snapshot.backup()
             self.relays = self.booster.get_relays()
             self._start()
-            started_at = monotonic()
+            # The first ping comes an interval later, so clients that keep ending send none
+            started_at = self.pinged_at = monotonic()
 
             while True:
                 # The checks below also run while no client writes anything
@@ -642,7 +665,9 @@ class Node:
                     break
                 if self._backfilling_failed(logs):
                     break
-                if check_failed:
+                # A person can make halt_file while the validator runs
+                by_hand = not self.validator_halted and self._is_halted()
+                if check_failed or by_hand:
                     self._restart_validator()
                 elif self.validator_halted:
                     if monotonic() - self.halt_shown_at >= EPOCH:
@@ -651,6 +676,7 @@ class Node:
                     self._restart_stuck_validator(logs)
                 if self._any_process_is_dead(self.processes):
                     break
+                self._ping()
 
             uptime = monotonic() - started_at
             while not self._handle_gracefully():

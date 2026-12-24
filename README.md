@@ -123,6 +123,7 @@ src/staker/
 | `AWS` | Set to `true` when running on AWS | ❌ |
 | `DOCKER` | Set to `true` when running in container | ❌ |
 | `VPN` | Set to `true` to connect to a VPN first. Needs `VPN_USER`, `VPN_PASS`, and an image with the VPN's files, as `make build` makes it | ❌ |
+| `PING_URL` | Address that the node pings while it is well (see Outside Notice). Without one, it sends nothing | ❌ |
 
 `make run` takes `ETH_ADDR` from `config.env`, a file beside the `Makefile` that git ignores, and uses no VPN. To use one, add `VPN_USER` and `VPN_PASS` to the file and start the node with `scripts/run.sh`.
 
@@ -195,6 +196,33 @@ A check can also end without an answer, for example when the beacon node ends. T
 5. Start the new version: `make run`.
 
 An ordinary restart needs no wait. The database protects the keys from signing twice, and the check skips keys that it shows as active in the last epochs.
+
+### Manual Halt
+
+To halt the validator yourself, make the file: `sudo touch ~/.eth2validators/HALTED`. The node then stops the validator at once and keeps the other clients running. The three steps of a halt end this one too.
+
+## 🔔 Outside Notice
+
+The node can't report that its own machine is off, so a service outside can do it. With an address in `PING_URL`, the node requests that address every five minutes while all its clients run, the validator isn't halted, and the beacon node says that it and Geth are in sync. The service tells you when the pings stop. To set it up:
+
+1. Make a free account with a service that watches for missed pings. It may call them heartbeats, or cron job monitoring.
+2. Add a check there with a period of 5 minutes and a grace time of 15 minutes, and choose how it tells you.
+3. Add the check's address to `config.env`, in quotes: `PING_URL="https://..."`. Keep it private, since anyone who has it can send pings in the node's place.
+4. Restart the node with `make kill` and `make run`.
+5. Look at the check after ten minutes. It must show a ping. While the node still catches up, its log says `No ping`, so look again later. A service can accept a wrong address without an error, and may warn only after a first ping.
+
+A notice of missed pings means one of these:
+
+- The machine is off, asleep, or without internet.
+- The node doesn't run. After a reboot, it stays off until `make run`.
+- A client keeps ending within five minutes of its start.
+- The validator is halted. The node's log then says `VALIDATOR HALTED`.
+- The node isn't in sync. The beacon node or Geth is behind, the connection between them is lost, or the head of the chain has stood still for two epochs, as after a fork that the clients don't know. The log then says `No ping` and why.
+- The service is down, the check's address has changed, or the route to it fails. The validator goes on signing all the same.
+
+**A notice never proves that the validator is off.** Make sure on the machine itself before you start another copy with the same keys.
+
+A long stop of your own, such as the wait before a first start, brings a notice as well. Pings don't show that the validator attests. They also go on while a client ends again and again, each time later than five minutes after its start. A failed ping is a line in the log that gives the kind of error and never the address. `make deploy` doesn't pass the setting on.
 
 ## 💾 Backup Strategy
 

@@ -95,6 +95,15 @@ def test_dockers_own_log_has_a_size_limit(run_args):
     assert "--log-driver=local" in run_args
 
 
+@pytest.mark.parametrize("settings", [{}, {"PING_URL": "https://ping.example/a?b=1&c=2"}])
+def test_run_passes_the_ping_address_on_if_there_is_one(tmp_path, settings):
+    args = docker_args(
+        "run.sh", tmp_path, ETH_ADDR="0x0", VPN_USER="", VPN_PASS="", VPN="false", **settings
+    )
+
+    assert f"PING_URL={settings.get('PING_URL', '')}" in args
+
+
 @pytest.mark.parametrize(
     ("answers", "ended"),
     [
