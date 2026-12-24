@@ -959,7 +959,6 @@ class TestNodeClientProcesses:
     @pytest.mark.parametrize("client", ["_execution", "_consensus", "_validation", "_mev"])
     def test_every_client_is_on_the_same_network(self, node, mocker, dev, network, client):
         mocker.patch("staker.node.DEV", dev)
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
         node = Node(env=node.env, snapshot=NoOpSnapshotManager())
         mock_run = mocker.patch.object(node, "_run_cmd")
 
@@ -983,19 +982,19 @@ class TestNodeClientProcesses:
         call_args = mock_run.call_args[0][0]
         assert call_args[call_args.index("--http.api") + 1] == "eth,net"
 
-    def test_consensus_includes_checkpoint_sync(self, node, mocker):
+    def test_consensus_leaves_the_checkpoint_to_prysm(self, node, mocker):
+        """Prysm asks the server once, for an empty database. The node itself never does."""
+        get = mocker.patch("requests.get")
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
         node._consensus()
 
-        call_args = mock_run.call_args[0][0]
-        assert any("checkpoint-sync-url" in arg for arg in call_args)
-        assert "--weak-subjectivity-checkpoint=0xabc:123" in call_args
+        flags = [arg for arg in mock_run.call_args[0][0] if "checkpoint" in arg]
+        assert flags == ["--checkpoint-sync-url=https://beaconstate-hoodi.chainsafe.io"]
+        get.assert_not_called()
 
     def test_consensus_waits_for_a_proposal_before_it_stops(self, node, mocker):
         """A validator that is due to propose a block needs its beacon node until then."""
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
         node._consensus()
 
         assert "--postpone-shutdown-for-proposals" in mock_run.call_args[0][0]
@@ -1184,24 +1183,6 @@ class TestPrefixedStream:
         first = next(stream.read_lines())
 
         assert [first, *stream.read_lines()][:3] == [b"one", b"two", b"three"]
-
-
-class TestConsensusCheckpointFailure:
-    """Tests for consensus checkpoint failure handling."""
-
-    def test_consensus_continues_when_checkpoint_fails(self, node, mocker):
-        """Test consensus starts even when weak subjectivity checkpoint fails."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        # Rich would raise an error for this text in a string with markup
-        error = Exception("network error [/checkpoint]")
-        mocker.patch("staker.node.get_checkpoint", side_effect=error)
-
-        node._consensus()
-
-        # Should still have called _run_cmd (just without the checkpoint arg)
-        mock_run.assert_called_once()
-        call_args = mock_run.call_args[0][0]
-        assert not any("weak-subjectivity-checkpoint" in arg for arg in call_args)
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])

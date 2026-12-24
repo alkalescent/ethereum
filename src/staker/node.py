@@ -40,7 +40,6 @@ from staker.mev import Booster
 from staker.snapshot import NoOpSnapshotManager, Snapshot, SnapshotManager
 from staker.utils import (
     colorize_log,
-    get_checkpoint,
     get_checkpoint_url,
     get_public_ip,
     try_public_ip,
@@ -236,18 +235,10 @@ class Node:
         ]
         args.append(f"--{self.network}")
 
-        # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
+        # Prysm asks this server for a finalized state once, when its database is empty
         checkpoint_url = get_checkpoint_url(self.network)
         args.append(f"--checkpoint-sync-url={checkpoint_url}")
         args.append(f"--genesis-beacon-api-url={checkpoint_url}")
-
-        # Try to fetch weak subjectivity checkpoint, but don't fail if unavailable
-        try:
-            checkpoint = get_checkpoint(self.network)
-            args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
-        except Exception as e:
-            warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
-            print(Text(warning, style="bright_yellow"))
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
