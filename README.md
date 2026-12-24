@@ -132,8 +132,10 @@ src/staker/
 | Port | Protocol | Purpose |
 |------|----------|---------|
 | 30303 | TCP/UDP | Geth P2P |
-| 13000 | TCP | Prysm P2P |
-| 12000 | UDP | Prysm P2P |
+| 13000 | TCP/UDP | Prysm P2P |
+| 12000 | UDP | Prysm peer discovery |
+
+`make run` publishes them. Behind a home router, forward them to the machine as well: without that, the node only has the peers that it finds and calls itself.
 
 ## 🛠️ Development
 
@@ -160,7 +162,7 @@ make deploy    # Deploy to AWS
 - **A Person Merges**: geth and Prysm, each after a read of its release notes, since a release can change the flags the node passes. Also majors, Python's next minor, and the Ubuntu base image
 - **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`
 - **Lock Refresh**: the packages `pyproject.toml` names without a version (boto3, requests, and rich among them) get no pull request of their own, and move here with everything they bring in
-- **Checks**: Test, and a build of the image that is pushed nowhere. The jobs that hold a write token or PyPI access skip Renovate's branches
+- **Checks**: Test, and a build of the image that is pushed nowhere, and that fails if a client does not know a flag that the node passes. The jobs that hold a write token or PyPI access skip Renovate's branches
 - **Releases**: every update's commit holds `[skip release]`, so merging one publishes no version. Security updates need the repository's Dependabot alerts on
 
 ## ⚡ MEV Relays

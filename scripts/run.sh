@@ -21,6 +21,7 @@ docker run \
     -p 30303:30303/tcp \
     -p 30303:30303/udp \
     -p 13000:13000/tcp \
+    -p 13000:13000/udp \
     -p 12000:12000/udp \
     -v ~:/mnt/ebs \
     -v ~/.eth2validators/db:/root/.eth2 \

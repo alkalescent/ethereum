@@ -43,7 +43,6 @@ from staker.mev import Booster
 from staker.snapshot import NoOpSnapshotManager, Snapshot, SnapshotManager
 from staker.utils import (
     colorize_log,
-    get_checkpoint,
     get_checkpoint_url,
     get_public_ip,
     ping,
@@ -200,13 +199,8 @@ class Node:
         Returns:
             The Geth process handle.
         """
-        args = [
-            "--http",
-            "--http.api",
-            "eth,net",
-            "--state.scheme=path",
-            f"--{self.network}",
-        ]
+        # The beacon node uses the IPC file in the data folder, so Geth serves no HTTP API
+        args = [f"--{self.network}"]
 
         if DOCKER:
             args.append(f"--datadir={self.geth_data_dir}")
@@ -224,35 +218,22 @@ class Node:
             "--accept-terms-of-use",
             f"--execution-endpoint={self.ipc_path}",
             f"--suggested-fee-recipient={ETH_ADDR}",
-            "--blob-storage-layout=by-epoch",
             "--http-mev-relay=http://localhost:18550",
             "--enable-backfill",
             "--enable-proposer-preprocessing",
             "--postpone-shutdown-for-proposals",
-            # experimental:
-            # "--enable-state-diff", # do NOT enable, db corrupted after restart
-            # disable these while debugging
+            # Experimental in Prysm:
             # "--enable-hashtree",
             # "--enable-experimental-attestation-pool",
             # "--enable-discovery-reboot",
-            # disable these while debugging
-            # DEPRECATED
-            # "--enable-historical-state-representation",
+            # Only takes effect in a new database, and a restart corrupted one in June 2026.
+            # Prysm called it experimental until 7.3.0:
+            # "--enable-state-diff",
         ]
         args.append(f"--{self.network}")
 
-        # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
-        checkpoint_url = get_checkpoint_url(self.network)
-        args.append(f"--checkpoint-sync-url={checkpoint_url}")
-        args.append(f"--genesis-beacon-api-url={checkpoint_url}")
-
-        # Try to fetch weak subjectivity checkpoint, but don't fail if unavailable
-        try:
-            checkpoint = get_checkpoint(self.network)
-            args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
-        except Exception as e:
-            warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
-            print(Text(warning, style="bright_yellow"))
+        # Prysm asks this server for a finalized state once, when its database is empty
+        args.append(f"--checkpoint-sync-url={get_checkpoint_url(self.network)}")
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")

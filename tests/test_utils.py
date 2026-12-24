@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
-from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_checkpoint, get_public_ip, ping
+from staker.utils import IP_CHECK_DOMAINS, colorize_log, get_public_ip, ping
 
 
 class TestColorizeLog:
@@ -66,31 +66,6 @@ class TestGetPublicIp:
         urls = [f"https://{domain}" for domain in IP_CHECK_DOMAINS]
         assert [call.args[0] for call in get.call_args_list] == urls * 2
         mock_sleep.assert_called_once_with(1)
-
-
-class TestGetCheckpoint:
-    """Tests for get_checkpoint function."""
-
-    def test_returns_finalized_root_and_epoch(self, mocker):
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"data": {"finalized": {"root": "0xabc", "epoch": "123"}}}
-        mock_get = mocker.patch("staker.utils.requests.get", return_value=mock_response)
-
-        result = get_checkpoint("hoodi")
-
-        assert result == "0xabc:123"
-        assert mock_get.call_args[0][0] == (
-            "https://beaconstate-hoodi.chainsafe.io"
-            "/eth/v1/beacon/states/finalized/finality_checkpoints"
-        )
-
-    def test_raises_on_http_error(self, mocker):
-        mock_response = MagicMock()
-        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError("503")
-        mocker.patch("staker.utils.requests.get", return_value=mock_response)
-
-        with pytest.raises(requests.exceptions.HTTPError):
-            get_checkpoint("mainnet")
 
 
 class TestPing:
