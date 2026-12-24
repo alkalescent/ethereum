@@ -217,15 +217,13 @@ class Node:
             "--enable-backfill",
             "--enable-proposer-preprocessing",
             "--postpone-shutdown-for-proposals",
-            # experimental:
-            # "--enable-state-diff", # do NOT enable, db corrupted after restart
-            # disable these while debugging
+            # Experimental in Prysm:
             # "--enable-hashtree",
             # "--enable-experimental-attestation-pool",
             # "--enable-discovery-reboot",
-            # disable these while debugging
-            # DEPRECATED
-            # "--enable-historical-state-representation",
+            # Only takes effect in a new database, and a restart corrupted one in June 2026.
+            # Prysm called it experimental until 7.3.0:
+            # "--enable-state-diff",
         ]
         args.append(f"--{self.network}")
 
