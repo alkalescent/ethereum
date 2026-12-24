@@ -243,16 +243,28 @@ class TestNodeErrorHandling:
 
 
 class TestNodeValidatorRestart:
-    """Tests for a validator that stays up after a failed start."""
+    """Tests for a validator whose start failed, and for the halt."""
 
     FAILURE = (
         '(( _VALIDATION )) level=error msg="Could not create validator runner" '
         'error="could not determine if beacon node synced"'
     )
+    # As Prysm writes it: it colors its log in a pipe as well
     DOPPELGANGER = (
+        "(( _VALIDATION )) \x1b[90m[2026-12-22 17:00:00.00]\x1b[0m \x1b[31mERROR\x1b[0m"
+        "\x1b[36m client:\x1b[0m Could not create validator runner \x1b[31merror\x1b[0m="
+        "could not succeed with doppelganger check: Duplicate instances exists in the network "
+        "for validator keys: [0x8000]"
+    )
+    # What the same check says without an answer, as when a stop ends it
+    UNFINISHED_CHECK = (
         '(( _VALIDATION )) level=error msg="Could not create validator runner" '
-        'error="could not succeed with doppelganger check: Duplicate instances exists in the '
-        'network for validator keys: [0x8000]"'
+        'error="could not succeed with doppelganger check: doppelganger check request to beacon '
+        'node failed: rpc error: code = Canceled desc = context canceled"'
+    )
+    RELOADED_DOPPELGANGER = (
+        '(( _VALIDATION )) level=error msg="Doppelganger detected for reloaded key; '
+        'key remains excluded from duties" pubkey=0x8000'
     )
 
     @staticmethod
@@ -432,8 +444,9 @@ class TestNodeValidatorRestart:
         with pytest.raises(KeyboardInterrupt):
             node.run()
 
+    @pytest.mark.parametrize("log", [DOPPELGANGER, RELOADED_DOPPELGANGER])
     def test_run_stops_a_validator_that_finds_a_doppelganger_for_good(
-        self, node, mocker, clock, clients
+        self, node, mocker, clock, clients, log
     ):
         """Four epochs of quiet from the other validator don't start this one again."""
         self._running(node)
@@ -442,7 +455,7 @@ class TestNodeValidatorRestart:
         validator.send_signal.side_effect = lambda _: setattr(validator.poll, "return_value", 0)
 
         def batches():
-            yield [self.DOPPELGANGER]
+            yield [log]
             for _ in range(3):
                 clock.now += VALIDATOR_RESTART_WAIT
                 yield [None]
@@ -516,19 +529,22 @@ class TestNodeValidatorRestart:
         clients.validation.assert_not_called()
         assert len(node.processes) == len(node.streams) == 3
 
-    def test_output_drained_from_a_stopped_validator_can_halt_it(self, node, mocker):
-        """The last lines of a validator that a restart stops are checked as well."""
+    @pytest.mark.parametrize(("log", "halted"), [(DOPPELGANGER, True), (UNFINISHED_CHECK, False)])
+    def test_only_a_duplicate_in_the_last_lines_halts_a_stopped_validator(
+        self, node, mocker, log, halted
+    ):
+        """A stop reads them as well, and it can end a check before its answer."""
         self._running(node)
         node.processes[2]["process"].poll.return_value = 0
-        line = self.DOPPELGANGER.removeprefix("(( _VALIDATION )) ").encode()
+        line = log.removeprefix("(( _VALIDATION )) ").encode()
         node.streams[2] = PrefixedStream(ended_output(line), "(( _VALIDATION ))")
-        start = mocker.patch.object(node, "_validation")
+        start = mocker.patch.object(node, "_validation", return_value=MagicMock())
 
         node._restart_validator()
 
-        start.assert_not_called()
-        assert node.validator_halted is True
-        assert len(node.processes) == len(node.streams) == 3
+        assert node.validator_halted is halted
+        assert start.called is not halted
+        assert len(node.processes) == len(node.streams) == (3 if halted else 4)
 
     def test_a_line_in_two_parts_halts_the_validator(self, node):
         """The halt depends on one line, and a stop can begin in the middle of it."""
@@ -551,9 +567,19 @@ os.write(1, {line[cut:]})
         "log",
         [
             FAILURE,
+            UNFINISHED_CHECK,
+            UNFINISHED_CHECK.replace(
+                "Canceled desc = context canceled",
+                "Unavailable desc = Syncing to latest head, not ready to respond",
+            ),
             DOPPELGANGER.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"),
+            RELOADED_DOPPELGANGER.replace("(( _VALIDATION ))", "[[[ CONSENSUS ]]]"),
             '(( _VALIDATION )) level=warning msg="Could not wait for checking doppelganger"',
             '(( _VALIDATION )) level=info msg="Running doppelganger check" keyCount=1',
+            '(( _VALIDATION )) level=info msg="Reloaded keys held out of duties pending '
+            'doppelganger check" keyCount=1',
+            '(( _VALIDATION )) level=warning msg="Doppelganger check for reloaded keys failed; '
+            'keys stay out of duties until it succeeds" error="no connection"',
             None,
         ],
     )
@@ -933,7 +959,6 @@ class TestNodeClientProcesses:
     @pytest.mark.parametrize("client", ["_execution", "_consensus", "_validation", "_mev"])
     def test_every_client_is_on_the_same_network(self, node, mocker, dev, network, client):
         mocker.patch("staker.node.DEV", dev)
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
         node = Node(env=node.env, snapshot=NoOpSnapshotManager())
         mock_run = mocker.patch.object(node, "_run_cmd")
 
@@ -942,29 +967,32 @@ class TestNodeClientProcesses:
         flags = {arg.lstrip("-") for arg in mock_run.call_args[0][0]}
         assert flags & {"hoodi", "mainnet"} == {network}
 
-    def test_execution_includes_datadir_for_docker(self, node, mocker):
-        mocker.patch("staker.node.DOCKER", True)
+    @pytest.mark.parametrize("docker", [True, False])
+    def test_execution_runs_geth_with_its_defaults(self, node, mocker, docker):
+        """So it serves no HTTP API, and an old database keeps its state scheme."""
+        mocker.patch("staker.node.DOCKER", docker)
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
         node._execution()
 
-        call_args = mock_run.call_args[0][0]
-        assert any("--datadir=" in arg for arg in call_args)
+        folder = [f"--datadir={node.geth_data_dir}"] if docker else []
+        assert mock_run.call_args[0][0] == ["geth", "--hoodi", *folder]
 
-    def test_execution_serves_only_eth_and_net_over_http(self, node, mocker):
+    def test_consensus_leaves_the_checkpoint_to_prysm(self, node, mocker):
+        """Prysm asks the server once, for an empty database. The node itself never does."""
+        get = mocker.patch("requests.get")
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._execution()
-
-        call_args = mock_run.call_args[0][0]
-        assert call_args[call_args.index("--http.api") + 1] == "eth,net"
-
-    def test_consensus_includes_checkpoint_sync(self, node, mocker):
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        mocker.patch("staker.node.get_checkpoint", return_value="0xabc:123")
         node._consensus()
 
-        call_args = mock_run.call_args[0][0]
-        assert any("checkpoint-sync-url" in arg for arg in call_args)
-        assert "--weak-subjectivity-checkpoint=0xabc:123" in call_args
+        flags = [arg for arg in mock_run.call_args[0][0] if "https://" in arg]
+        assert flags == ["--checkpoint-sync-url=https://beaconstate-hoodi.chainsafe.io"]
+        get.assert_not_called()
+
+    def test_consensus_waits_for_a_proposal_before_it_stops(self, node, mocker):
+        """A validator that is due to propose a block needs its beacon node until then."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._consensus()
+
+        assert "--postpone-shutdown-for-proposals" in mock_run.call_args[0][0]
 
     def test_validation_includes_enable_builder(self, node, mocker):
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
@@ -1150,24 +1178,6 @@ class TestPrefixedStream:
         first = next(stream.read_lines())
 
         assert [first, *stream.read_lines()][:3] == [b"one", b"two", b"three"]
-
-
-class TestConsensusCheckpointFailure:
-    """Tests for consensus checkpoint failure handling."""
-
-    def test_consensus_continues_when_checkpoint_fails(self, node, mocker):
-        """Test consensus starts even when weak subjectivity checkpoint fails."""
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        # Rich would raise an error for this text in a string with markup
-        error = Exception("network error [/checkpoint]")
-        mocker.patch("staker.node.get_checkpoint", side_effect=error)
-
-        node._consensus()
-
-        # Should still have called _run_cmd (just without the checkpoint arg)
-        mock_run.assert_called_once()
-        call_args = mock_run.call_args[0][0]
-        assert not any("weak-subjectivity-checkpoint" in arg for arg in call_args)
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])

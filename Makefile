@@ -1,4 +1,4 @@
-.PHONY: ci install lint format type test cov build qr run kill deploy update clean nuke
+.PHONY: ci install lint format type test cov build qr run kill deploy update clean nuke prune
 
 # Install dependencies (fails if the lockfile does not match pyproject.toml)
 # Default: all groups (dev + build). DEPLOY=1: runtime only
@@ -65,3 +65,7 @@ clean:
 nuke:
 	sudo rm -rf ~/.ethereum/geth/chaindata
 	sudo rm -rf ~/.eth2/beaconchaindata
+
+# Delete every local branch except master, merged or not
+prune:
+	git branch | grep -v "master" | xargs git branch -D

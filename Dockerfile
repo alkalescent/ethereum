@@ -81,8 +81,8 @@ ENV PATH="${PATH}:${EXEC_DIR}"
 
 # Download prysm (consensus)
 # PRYSM_SIGNER is the key in Prysm's own https://github.com/OffchainLabs/prysm/blob/develop/prysm.sh
-# The node finds a validator that failed its doppelganger check by two messages in its log, so
-# a version that words them in another way must not build
+# The node finds a validator whose doppelganger check found another one by the messages below
+# in its log, so a version that words them in another way must not build
 ARG PRYSM_VERSION
 ARG PRYSM_SIGNER="0AE0051D647BA3C1A917AF4072E33E4DF1A5036E"
 RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_VERSION}" && \
@@ -101,7 +101,8 @@ RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_
     curl -fLo prysmctl "${PRYSMCTL_URL}" && \
     curl -fLo prysmctl.sig "${PRYSMCTL_URL}.sig" && \
     verify "${PRYSM_SIGNER}" beacon-chain validator prysmctl && \
-    for MESSAGE in "Could not create validator runner" "could not succeed with doppelganger check"; do \
+    for MESSAGE in "Could not create validator runner" "Duplicate instances exists in the network" \
+            "Doppelganger detected for reloaded key"; do \
         grep -qF "${MESSAGE}" validator || { echo "The validator no longer says: ${MESSAGE}"; exit 1; }; \
     done && \
     rm ./*.sig && \
@@ -133,7 +134,10 @@ RUN if [ "${VPN}" = "true" ]; then \
 
 COPY src/staker src/staker
 ENV PYTHONPATH="${ETH_DIR}/src"
-EXPOSE 30303/tcp 30303/udp 13000/tcp 12000/udp
+# An update of a client can drop a flag that the node passes, and then it would not start
+COPY scripts/flags.py scripts/flags.py
+RUN DOCKER=true ETH_ADDR=0x0 .venv/bin/python scripts/flags.py
+EXPOSE 30303/tcp 30303/udp 13000/tcp 13000/udp 12000/udp
 ENTRYPOINT [".venv/bin/python", "-m", "staker.node"]
 
 # =============================================================================

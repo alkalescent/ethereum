@@ -1,7 +1,9 @@
 """Tests for the shell scripts."""
 
+import re
 import shutil
 import subprocess
+import sys
 from itertools import pairwise
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import pytest
 from staker.config import KILL_TIME
 
 SCRIPTS = Path(__file__).parents[1] / "scripts"
+CLIENTS = ["geth", "beacon-chain", "validator", "mev-boost"]
 
 # The image's test stage has no scripts folder
 pytestmark = pytest.mark.skipif(not SCRIPTS.is_dir(), reason="no scripts folder")
@@ -62,6 +65,23 @@ def test_run_keeps_the_validator_database(run_args):
     mounts = [value for flag, value in pairwise(run_args) if flag == "-v"]
     # Prysm's validator keeps its database in ~/.eth2, and the image's home is /root
     assert "/home/staker/.eth2validators/db:/root/.eth2" in mounts
+
+
+def test_peers_reach_every_port_that_the_clients_listen_on(run_args):
+    """Geth's one port, and Prysm's for TCP, for QUIC, and for finding peers."""
+    ports = {"30303/tcp", "30303/udp", "13000/tcp", "13000/udp", "12000/udp"}
+    dockerfile, template, readme = (
+        (SCRIPTS.parent / name).read_text() for name in ("Dockerfile", "template.yaml", "README.md")
+    )
+
+    published = {value for flag, value in pairwise(run_args) if flag == "-p"}
+    assert published == {f"{port.split('/')[0]}:{port}" for port in ports}
+    [exposed] = re.findall(r"^EXPOSE (.+)$", dockerfile, re.M)
+    assert set(exposed.split()) == ports
+    rules = re.findall(r"IpProtocol: (\w+)\s+FromPort: (\d+)\s+ToPort: \2\s", template)
+    assert {f"{port}/{protocol}" for protocol, port in rules} == ports
+    rows = re.findall(r"^\| (\d+) \| ([A-Z/]+) \|", readme, re.M)
+    assert {f"{port}/{name.lower()}" for port, names in rows for name in names.split("/")} == ports
 
 
 def test_docker_stop_waits_until_the_node_has_stopped(run_args):
@@ -127,3 +147,51 @@ def test_deploy_stops_without_the_snapshot_that_it_needs(tmp_path, answers):
 
     assert result.returncode != 0
     assert MISSES_PARAMETERS not in result.stderr
+
+
+def check_flags(tmp_path: Path, **refused: str) -> subprocess.CompletedProcess[str]:
+    """Run flags.py with stand-ins that refuse a flag as the clients do.
+
+    MEV-Boost says so on stderr, and Prysm's programs end with 0 nevertheless.
+    """
+    for client in CLIENTS:
+        pattern = refused.get(client, "*no-such-flag*")
+        stream = 2 if client == "mev-boost" else 1
+        stand_in = tmp_path / client
+        stand_in.write_text(
+            f'#!/bin/sh\ncase "$*" in {pattern}) echo "Incorrect Usage: $1" >&{stream};; esac\n'
+        )
+        stand_in.chmod(0o755)
+    env = {"PATH": str(tmp_path), "PYTHONPATH": str(SCRIPTS.parent / "src")}
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "flags.py")],
+        env=env | {"DEPLOY_ENV": "dev", "DOCKER": "true", "ETH_ADDR": "0x0"},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_the_image_builds_if_every_client_knows_its_flags(tmp_path):
+    result = check_flags(tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "RUN DOCKER=true ETH_ADDR=0x0 .venv/bin/python scripts/flags.py"
+        in (SCRIPTS.parent / "Dockerfile").read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize("client", CLIENTS)
+def test_the_image_does_not_build_with_a_flag_that_a_client_does_not_know(tmp_path, client):
+    result = check_flags(tmp_path, **{client: "*no-such-flag*|*-hoodi*"})
+
+    assert result.returncode == 1
+    assert f"{client} on hoodi: Incorrect Usage: " in result.stderr
+
+
+def test_the_flag_check_fails_if_a_client_refuses_nothing(tmp_path):
+    """After a change in how a client reports an unknown flag, the check would always pass."""
+    result = check_flags(tmp_path, validator="nothing")
+
+    assert result.returncode == 1
+    assert "validator takes a flag that does not exist" in result.stderr

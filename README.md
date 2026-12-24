@@ -131,8 +131,10 @@ src/staker/
 | Port | Protocol | Purpose |
 |------|----------|---------|
 | 30303 | TCP/UDP | Geth P2P |
-| 13000 | TCP | Prysm P2P |
-| 12000 | UDP | Prysm P2P |
+| 13000 | TCP/UDP | Prysm P2P |
+| 12000 | UDP | Prysm peer discovery |
+
+`make run` publishes them. Behind a home router, forward them to the machine as well: without that, the node only has the peers that it finds and calls itself.
 
 ## 🛠️ Development
 
@@ -159,7 +161,7 @@ make deploy    # Deploy to AWS
 - **A Person Merges**: geth and Prysm, each after a read of its release notes, since a release can change the flags the node passes. Also majors, Python's next minor, and the Ubuntu base image
 - **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`
 - **Lock Refresh**: the packages `pyproject.toml` names without a version (boto3, requests, and rich among them) get no pull request of their own, and move here with everything they bring in
-- **Checks**: Test, and a build of the image that is pushed nowhere. The jobs that hold a write token or PyPI access skip Renovate's branches
+- **Checks**: Test, and a build of the image that is pushed nowhere, and that fails if a client does not know a flag that the node passes. The jobs that hold a write token or PyPI access skip Renovate's branches
 - **Releases**: every update's commit holds `[skip release]`, so merging one publishes no version. Security updates need the repository's Dependabot alerts on
 
 ## ⚡ MEV Relays
@@ -174,11 +176,13 @@ Before each start of the clients, the node tests all of them and leaves out thos
 
 ## 🛑 Validator Halt
 
-Each time the validator starts, Prysm's doppelganger check looks for another validator that signed with the same keys in the last three epochs. When the check fails, the node stops the validator, keeps the other clients running, and writes a `HALTED` file beside the wallet folder (`~/.eth2validators/HALTED` with `make run`). The validator then stays off, through restarts as well, until you:
+Each time the validator starts, Prysm's doppelganger check looks for another validator that signed with the same keys in the last three epochs. A key that is added later is checked before its first duty. If a check finds one for any key, the node stops the validator for all of them, keeps the other clients running, and writes a `HALTED` file beside the wallet folder (`~/.eth2validators/HALTED` with `make run`). The validator then stays off, through restarts as well, until you:
 
 1. Make sure that no other validator runs with the same keys.
 2. Delete the `HALTED` file as root: `sudo rm ~/.eth2validators/HALTED`.
 3. Restart the node with `make kill` and `make run`.
+
+A check can also end without an answer, for example when the beacon node ends. That halts nothing: the validator ends before it signs, the node starts its clients again, and the check runs again.
 
 ### First Start
 

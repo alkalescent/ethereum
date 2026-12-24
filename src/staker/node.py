@@ -40,7 +40,6 @@ from staker.mev import Booster
 from staker.snapshot import NoOpSnapshotManager, Snapshot, SnapshotManager
 from staker.utils import (
     colorize_log,
-    get_checkpoint,
     get_checkpoint_url,
     get_public_ip,
     try_public_ip,
@@ -52,10 +51,14 @@ console = Console(highlight=False)
 print = console.print
 
 VALIDATION_PREFIX = "(( _VALIDATION ))"
-# Prysm's validator logs this when its startup checks fail, then stays up without validating.
+# Prysm's validator logs this when its startup checks fail, and then ends.
 RUNNER_FAILURE = "Could not create validator runner"
-# The cause it gives when another validator signed with the same keys, or may have.
-DOPPELGANGER_FAILURE = "doppelganger check"
+# The cause it gives when another validator signed with the same keys. Its check can also
+# end without an answer, and then the next start checks again before anything is signed.
+DOPPELGANGER_FAILURE = "Duplicate instances exists in the network"
+# What it logs when another validator signs with a key that was added while it ran. It then
+# leaves that key out, but only until its next start.
+RELOADED_DOPPELGANGER = "Doppelganger detected for reloaded key"
 
 
 class PrefixedStream:
@@ -191,13 +194,8 @@ class Node:
         Returns:
             The Geth process handle.
         """
-        args = [
-            "--http",
-            "--http.api",
-            "eth,net",
-            "--state.scheme=path",
-            f"--{self.network}",
-        ]
+        # The beacon node uses the IPC file in the data folder, so Geth serves no HTTP API
+        args = [f"--{self.network}"]
 
         if DOCKER:
             args.append(f"--datadir={self.geth_data_dir}")
@@ -215,34 +213,22 @@ class Node:
             "--accept-terms-of-use",
             f"--execution-endpoint={self.ipc_path}",
             f"--suggested-fee-recipient={ETH_ADDR}",
-            "--blob-storage-layout=by-epoch",
             "--http-mev-relay=http://localhost:18550",
             "--enable-backfill",
             "--enable-proposer-preprocessing",
-            # experimental:
-            # "--enable-state-diff", # do NOT enable, db corrupted after restart
-            # disable these while debugging
+            "--postpone-shutdown-for-proposals",
+            # Experimental in Prysm:
             # "--enable-hashtree",
             # "--enable-experimental-attestation-pool",
             # "--enable-discovery-reboot",
-            # disable these while debugging
-            # DEPRECATED
-            # "--enable-historical-state-representation",
+            # Only takes effect in a new database, and a restart corrupted one in June 2026.
+            # Prysm called it experimental until 7.3.0:
+            # "--enable-state-diff",
         ]
         args.append(f"--{self.network}")
 
-        # ChainSafe checkpoint sync (strongly recommended with weak subjectivity checkpoint)
-        checkpoint_url = get_checkpoint_url(self.network)
-        args.append(f"--checkpoint-sync-url={checkpoint_url}")
-        args.append(f"--genesis-beacon-api-url={checkpoint_url}")
-
-        # Try to fetch weak subjectivity checkpoint, but don't fail if unavailable
-        try:
-            checkpoint = get_checkpoint(self.network)
-            args.append(f"--weak-subjectivity-checkpoint={checkpoint}")
-        except Exception as e:
-            warning = f"WARNING: Failed to fetch weak subjectivity checkpoint: {e}"
-            print(Text(warning, style="bright_yellow"))
+        # Prysm asks this server for a finalized state once, when its database is empty
+        args.append(f"--checkpoint-sync-url={get_checkpoint_url(self.network)}")
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")
@@ -446,25 +432,28 @@ class Node:
         return any(log and "Beacon backfilling failed" in log for log in logs)
 
     def _halt_on_doppelganger(self, logs: list[str | None]) -> bool:
-        """Halt the validator when its doppelganger check has failed.
+        """Halt the validator when its doppelganger check has found another one.
 
-        The check fails when another validator has signed with the same keys in the last
-        three epochs. A new check passes as soon as the other one has been quiet for as
-        long, and if that one then signs again, the two get the keys slashed. So the
-        validator stays off until a person has deleted halt_file and restarted the node.
+        The check looks for one that signed with the same keys in the last three epochs. A
+        key that is added later gets a check of its own. A new check passes as soon as the
+        other one has been quiet for as long, and if that one then signs again, the two get
+        the keys slashed. So the validator stays off until a person has deleted halt_file
+        and restarted the node.
 
         Args:
             logs: List of log lines to check.
 
         Returns:
-            True if a line reports a failed check.
+            True if a line reports another validator.
         """
         for log in logs:
             if (
                 log
                 and log.startswith(VALIDATION_PREFIX)
-                and RUNNER_FAILURE in log
-                and DOPPELGANGER_FAILURE in log
+                and (
+                    (RUNNER_FAILURE in log and DOPPELGANGER_FAILURE in log)
+                    or RELOADED_DOPPELGANGER in log
+                )
             ):
                 self.validator_halted = True
                 self.unsaved_halt = log
@@ -499,13 +488,13 @@ class Node:
         )
 
     def _restart_stuck_validator(self, logs: list[str | None]) -> bool:
-        """Restart the validator once it has sat idle long enough after a failed start.
+        """Restart the validator if it is still up long after a failed start.
 
-        When a startup check fails, Prysm's validator logs RUNNER_FAILURE and stays up
-        without validating or retrying, so no process dies and the node never restarts
-        it. A failed doppelganger check halts the validator instead. That check reads
-        the current epoch and the two before it, so the restart waits
-        VALIDATOR_RESTART_WAIT seconds for the old validator's last ones to pass.
+        When a startup check fails, Prysm's validator logs RUNNER_FAILURE and ends, and the
+        run loop then starts all clients again. One that hangs on its way out would neither
+        validate nor end, so it is restarted here. The doppelganger check reads the current
+        epoch and the two before it, so the restart waits VALIDATOR_RESTART_WAIT seconds
+        for the old validator's last ones to pass.
 
         Args:
             logs: List of log lines to check.
@@ -517,7 +506,7 @@ class Node:
             for log in logs:
                 if log and log.startswith(VALIDATION_PREFIX) and RUNNER_FAILURE in log:
                     self.runner_failed_at = monotonic()
-                    print(f"Validator runner failed, restarting it in {VALIDATOR_RESTART_WAIT}s...")
+                    print(f"Validator runner failed, restart within {VALIDATOR_RESTART_WAIT}s...")
                     break
         failed_at = self.runner_failed_at
         if failed_at is None or monotonic() - failed_at < VALIDATOR_RESTART_WAIT:
@@ -583,8 +572,7 @@ class Node:
         """Wait up to KILL_TIME for processes to end, and print all that they write.
 
         A process whose pipe is full waits for a reader, so without one it can't end. The
-        run loop never sees these lines, so a failed doppelganger check is looked for here
-        as well.
+        run loop never sees these lines, so a doppelganger is looked for here as well.
 
         Args:
             processes: List of process metadata dicts.

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from staker.node import DOPPELGANGER_FAILURE, RUNNER_FAILURE
+from staker.node import DOPPELGANGER_FAILURE, RELOADED_DOPPELGANGER, RUNNER_FAILURE
 
 ROOT = Path(__file__).parents[1]
 
@@ -96,12 +96,12 @@ class TestVerify:
 
 
 def test_the_image_checks_the_messages_that_the_node_reads():
-    """A validator that words them in another way would sit idle, and never be halted."""
+    """The node would never halt a validator that words them in another way."""
     dockerfile = (ROOT / "Dockerfile").read_text()
 
-    [messages] = re.findall(r"for MESSAGE in (.+?); do", dockerfile)
-    assert RUNNER_FAILURE in messages
-    assert DOPPELGANGER_FAILURE in messages
+    [messages] = re.findall(r"(?s)for MESSAGE in (.+?); do", dockerfile)
+    for message in (RUNNER_FAILURE, DOPPELGANGER_FAILURE, RELOADED_DOPPELGANGER):
+        assert message in messages
 
 
 def test_the_image_checks_every_client():
