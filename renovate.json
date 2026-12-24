@@ -2,13 +2,14 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Monthly updates that Renovate merges itself once every check passes (README.md, Dependencies).",
-    "GitHub starts scheduled runs hours late, so the window is the whole 1st (UTC). prHourlyLimit is 0, since its default of 2 an hour could hold the rest for another month.",
+    "GitHub starts scheduled runs hours late, so the window is the whole 1st (UTC). Renovate's default limits are 2 new PRs an hour and 10 open at once, counting those that wait for a person. Either could hold an update for another month, so both are 0, which means none.",
     "Every commit carries [skip release], a security update's too, so its merge publishes nothing (release.yml): the package stays as it was."
   ],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "schedule": ["* * 1 * *"],
   "updateNotScheduled": true,
   "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "platformAutomerge": false,
