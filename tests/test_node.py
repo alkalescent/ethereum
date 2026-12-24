@@ -967,20 +967,15 @@ class TestNodeClientProcesses:
         flags = {arg.lstrip("-") for arg in mock_run.call_args[0][0]}
         assert flags & {"hoodi", "mainnet"} == {network}
 
-    def test_execution_includes_datadir_for_docker(self, node, mocker):
-        mocker.patch("staker.node.DOCKER", True)
+    @pytest.mark.parametrize("docker", [True, False])
+    def test_execution_runs_geth_with_its_defaults(self, node, mocker, docker):
+        """So it serves no HTTP API, and an old database keeps its state scheme."""
+        mocker.patch("staker.node.DOCKER", docker)
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
         node._execution()
 
-        call_args = mock_run.call_args[0][0]
-        assert any("--datadir=" in arg for arg in call_args)
-
-    def test_execution_serves_only_eth_and_net_over_http(self, node, mocker):
-        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
-        node._execution()
-
-        call_args = mock_run.call_args[0][0]
-        assert call_args[call_args.index("--http.api") + 1] == "eth,net"
+        folder = [f"--datadir={node.geth_data_dir}"] if docker else []
+        assert mock_run.call_args[0][0] == ["geth", "--hoodi", *folder]
 
     def test_consensus_leaves_the_checkpoint_to_prysm(self, node, mocker):
         """Prysm asks the server once, for an empty database. The node itself never does."""

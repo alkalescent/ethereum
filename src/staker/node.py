@@ -194,13 +194,8 @@ class Node:
         Returns:
             The Geth process handle.
         """
-        args = [
-            "--http",
-            "--http.api",
-            "eth,net",
-            "--state.scheme=path",
-            f"--{self.network}",
-        ]
+        # The beacon node uses the IPC file in the data folder, so Geth serves no HTTP API
+        args = [f"--{self.network}"]
 
         if DOCKER:
             args.append(f"--datadir={self.geth_data_dir}")
