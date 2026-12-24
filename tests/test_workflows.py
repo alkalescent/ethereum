@@ -71,6 +71,18 @@ def test_a_job_that_hangs_ends(workflow):
     assert [name for name, job in runs.items() if "\n    timeout-minutes: " not in job] == []
 
 
+def test_only_the_job_that_pushes_the_tag_keeps_its_token_on_disk():
+    # Checkout leaves it in a file that every later step, and every package in it, can read
+    kept = [
+        (workflow.name, name)
+        for workflow in WORKFLOWS.glob("*.yml")
+        for name, job in jobs(workflow).items()
+        if "actions/checkout@" in job and "persist-credentials: false" not in job
+    ]
+
+    assert kept == [("release.yml", "version")]
+
+
 def test_a_github_release_waits_for_the_pypi_upload():
     release = jobs(WORKFLOWS / "release.yml")["release"]
 
