@@ -218,7 +218,6 @@ class Node:
             "--accept-terms-of-use",
             f"--execution-endpoint={self.ipc_path}",
             f"--suggested-fee-recipient={ETH_ADDR}",
-            "--blob-storage-layout=by-epoch",
             "--http-mev-relay=http://localhost:18550",
             "--enable-backfill",
             "--enable-proposer-preprocessing",
@@ -236,9 +235,7 @@ class Node:
         args.append(f"--{self.network}")
 
         # Prysm asks this server for a finalized state once, when its database is empty
-        checkpoint_url = get_checkpoint_url(self.network)
-        args.append(f"--checkpoint-sync-url={checkpoint_url}")
-        args.append(f"--genesis-beacon-api-url={checkpoint_url}")
+        args.append(f"--checkpoint-sync-url={get_checkpoint_url(self.network)}")
 
         if DOCKER:
             args.append(f"--datadir={self.prysm_data_dir}")

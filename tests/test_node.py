@@ -988,7 +988,7 @@ class TestNodeClientProcesses:
         mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
         node._consensus()
 
-        flags = [arg for arg in mock_run.call_args[0][0] if "checkpoint" in arg]
+        flags = [arg for arg in mock_run.call_args[0][0] if "https://" in arg]
         assert flags == ["--checkpoint-sync-url=https://beaconstate-hoodi.chainsafe.io"]
         get.assert_not_called()
 
