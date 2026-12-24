@@ -27,6 +27,9 @@ PING_INTERVAL: int = 5 * 60  # Seconds between two pings
 # The address of a service that reports missed pings. Whoever has it can send them, so it
 # must not be in the log. Without one, nothing is sent.
 PING_URL: str = os.environ.get("PING_URL", "")
+# Seconds without a counted attestation after which the pings stop. A restart of the clients
+# costs some epochs, and Prysm reports on each one at the end of the next.
+ATTESTATION_WAIT: int = 60 * 60
 
 
 def get_env_bool(var_name: str) -> bool:
