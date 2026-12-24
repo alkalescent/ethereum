@@ -1,5 +1,6 @@
 """Tests for the shell scripts."""
 
+import re
 import shutil
 import subprocess
 from itertools import pairwise
@@ -62,6 +63,23 @@ def test_run_keeps_the_validator_database(run_args):
     mounts = [value for flag, value in pairwise(run_args) if flag == "-v"]
     # Prysm's validator keeps its database in ~/.eth2, and the image's home is /root
     assert "/home/staker/.eth2validators/db:/root/.eth2" in mounts
+
+
+def test_peers_reach_every_port_that_the_clients_listen_on(run_args):
+    """Geth's one port, and Prysm's for TCP, for QUIC, and for finding peers."""
+    ports = {"30303/tcp", "30303/udp", "13000/tcp", "13000/udp", "12000/udp"}
+    dockerfile, template, readme = (
+        (SCRIPTS.parent / name).read_text() for name in ("Dockerfile", "template.yaml", "README.md")
+    )
+
+    published = {value for flag, value in pairwise(run_args) if flag == "-p"}
+    assert published == {f"{port.split('/')[0]}:{port}" for port in ports}
+    [exposed] = re.findall(r"^EXPOSE (.+)$", dockerfile, re.M)
+    assert set(exposed.split()) == ports
+    rules = re.findall(r"IpProtocol: (\w+)\s+FromPort: (\d+)\s+ToPort: \2\s", template)
+    assert {f"{port}/{protocol}" for protocol, port in rules} == ports
+    rows = re.findall(r"^\| (\d+) \| ([A-Z/]+) \|", readme, re.M)
+    assert {f"{port}/{name.lower()}" for port, names in rows for name in names.split("/")} == ports
 
 
 def test_docker_stop_waits_until_the_node_has_stopped(run_args):

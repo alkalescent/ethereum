@@ -131,8 +131,10 @@ src/staker/
 | Port | Protocol | Purpose |
 |------|----------|---------|
 | 30303 | TCP/UDP | Geth P2P |
-| 13000 | TCP | Prysm P2P |
-| 12000 | UDP | Prysm P2P |
+| 13000 | TCP/UDP | Prysm P2P |
+| 12000 | UDP | Prysm peer discovery |
+
+`make run` publishes them. Behind a home router, forward them to the machine as well: without that, the node only has the peers that it finds and calls itself.
 
 ## 🛠️ Development
 

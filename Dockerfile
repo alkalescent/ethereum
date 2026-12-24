@@ -134,7 +134,7 @@ RUN if [ "${VPN}" = "true" ]; then \
 
 COPY src/staker src/staker
 ENV PYTHONPATH="${ETH_DIR}/src"
-EXPOSE 30303/tcp 30303/udp 13000/tcp 12000/udp
+EXPOSE 30303/tcp 30303/udp 13000/tcp 13000/udp 12000/udp
 ENTRYPOINT [".venv/bin/python", "-m", "staker.node"]
 
 # =============================================================================
