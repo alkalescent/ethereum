@@ -154,6 +154,14 @@ class TestSnapshotWindow:
         assert ec2.deleted == [outside]
         assert {inside, recent} <= set(ec2.snapshots)
 
+    def test_age_counts_across_the_turn_of_the_year(self, snap, ec2, clock):
+        """At 00:00 UTC on 2027-01-01, a snapshot from 23:00 on the 31st is an hour old."""
+        clock.current = datetime(2027, 1, 1, tzinfo=UTC)
+        hour_ago = ec2.snapshots[ec2.add(1 / 24)]
+        day_and_hour_ago = ec2.snapshots[ec2.add(25 / 24)]
+        assert not snap.is_older_than(hour_ago, 1)
+        assert snap.is_older_than(day_and_hour_ago, 1)
+
     @pytest.mark.parametrize("restart_every_days", [1, 7, 30])
     def test_a_year_of_backups_keeps_two(self, snap, ec2, ssm, clock, restart_every_days):
         """backup() runs at every start, and the 30-day pause is one of them."""
