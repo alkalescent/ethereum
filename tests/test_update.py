@@ -78,3 +78,11 @@ def test_shows_an_error_and_writes_nothing(update, github, address, answer, erro
 
     assert not update.VERSIONS_FILE.exists()
     assert not update.CHECKSUMS_FILE.exists()
+
+
+@pytest.mark.parametrize("client", ["prysm", "mevboost"])
+def test_the_image_downloads_from_the_repository_that_names_the_version(update, client):
+    """After a move, the redirect from the old address lasts until a new repository takes it."""
+    dockerfile = (SCRIPT.parents[1] / "Dockerfile").read_text()
+
+    assert f"https://github.com/{update.REPOS[client]}/releases/download/" in dockerfile
