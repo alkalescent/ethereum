@@ -21,9 +21,10 @@ jobs:
 
   # A merge whose commit message holds [skip release] runs the tests and stops:
   # no tag, no PyPI upload, no GitHub release. Renovate's updates carry it,
-  # since they leave the package and its dependency ranges as they were. The tag
-  # action's own #none would not do: it reads every commit since the last tag,
-  # so the next merge would skip its bump and Publish PyPI would upload the
+  # since they leave the package and its dependency ranges as they were. geth's
+  # and Prysm's go without it, since a node gets a new client with a version. The
+  # tag action's own #none would not do: it reads every commit since the last
+  # tag, so the next merge would skip its bump and Publish PyPI would upload the
   # existing version again.
   version:
     name: Version

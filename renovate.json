@@ -3,7 +3,7 @@
   "description": [
     "Monthly updates that Renovate merges itself once every check passes (README.md, Dependencies).",
     "GitHub starts scheduled runs hours late, so the window is the whole 1st (UTC). Renovate's default limits are 2 new PRs an hour and 10 open at once, counting those that wait for a person. Either could hold an update for another month, so both are 0, which means none.",
-    "Every commit carries [skip release], a security update's too, so its merge publishes nothing (release.yml): the package stays as it was."
+    "Every commit carries [skip release], a security update's too, so its merge publishes nothing (release.yml): the package stays as it was. geth's and Prysm's updates do without it, since a node gets a new client with a version."
   ],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "schedule": ["* * 1 * *"],
@@ -90,10 +90,12 @@
       "automerge": false
     },
     {
-      "description": "geth and Prysm each in its own PR that a person merges, since a release can change the flags the node passes. MEV-Boost has no manager: its update also writes mev-boost.sha256, which make update does.",
+      "description": "geth and Prysm each in its own PR that a person merges, since a release can change the flags the node passes. The release for a hard fork can come out days before it, so theirs open on any day, and their merge publishes a version (no [skip release]). MEV-Boost has no manager: its update also writes mev-boost.sha256, which make update does.",
       "matchDepNames": ["geth", "prysm"],
       "groupName": null,
       "automerge": false,
+      "schedule": ["* * * * *"],
+      "commitMessageSuffix": "",
       "prBodyNotes": ["Read this client's release notes for added, renamed, or removed flags before merging."]
     }
   ]

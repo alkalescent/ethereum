@@ -141,6 +141,13 @@ class TestNodeProcesses:
         assert "PATH" in names
         assert not [name for name in names if name.startswith(("VPN_", "PING_", "AWS_"))]
 
+    def test_a_token_in_the_address_of_a_builder_is_not_printed(self, node, capsys):
+        builders = "--builder-urls=https://user:pass@a.example, https://b.example#0x1234"
+
+        assert node._run_cmd(["true", builders, "--hoodi"]).wait() == 0
+
+        assert capsys.readouterr().out == "Running cmd: true --builder-urls=*** --hoodi\n"
+
 
 class TestNodeLogging:
     """Tests for Node logging functionality."""
@@ -1225,6 +1232,34 @@ class TestNodeClientProcesses:
 
         call_args = mock_run.call_args[0][0]
         assert "--enable-doppelganger" in call_args
+
+    @pytest.mark.parametrize(
+        ("urls", "max_payment", "flags"),
+        [
+            ("", "", []),
+            (
+                "https://a.example,https://b.example",
+                "",
+                ["--builder-urls=https://a.example,https://b.example"],
+            ),
+            (
+                "https://a.example",
+                "250000000",
+                ["--builder-urls=https://a.example", "--builder-max-execution-payment=250000000"],
+            ),
+        ],
+    )
+    def test_validation_trusts_only_the_builders_in_the_settings(
+        self, node, mocker, urls, max_payment, flags
+    ):
+        """Whom to ask for bids, and to rely on for a payment, is up to whoever runs the node."""
+        mocker.patch("staker.node.BUILDER_URLS", urls)
+        mocker.patch("staker.node.BUILDER_MAX_PAYMENT", max_payment)
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._validation()
+
+        args = mock_run.call_args[0][0]
+        assert [arg for arg in args if arg.startswith("--builder-")] == flags
 
     def test_validation_leaves_database_path_to_prysm(self, node, mocker):
         """A --datadir away from the database Prysm uses today would start it empty."""

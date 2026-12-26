@@ -15,7 +15,7 @@ import requests
 REPOS = {
     "geth": "ethereum/go-ethereum",
     "prysm": "OffchainLabs/prysm",
-    "mevboost": "flashbots/mev-boost",
+    "mevboost": "PBS-Foundation/mev-boost",
 }
 
 VERSIONS_FILE = Path(__file__).parent.parent / "versions.env"

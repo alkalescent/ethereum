@@ -16,6 +16,8 @@ docker run \
     --env VPN_PASS="${VPN_PASS}" \
     --env VPN="${VPN}" \
     --env PING_URL="${PING_URL:-}" \
+    --env BUILDER_URLS="${BUILDER_URLS:-}" \
+    --env BUILDER_MAX_PAYMENT="${BUILDER_MAX_PAYMENT:-}" \
     --cap-add=NET_ADMIN \
     --device=/dev/net/tun \
     -p 30303:30303/tcp \

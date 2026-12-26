@@ -115,7 +115,7 @@ ARG MEVBOOST_VERSION
 ENV MEV_ARCHIVE="mev-boost_${MEVBOOST_VERSION}_linux_${ARCH}"
 COPY mev-boost.sha256 "${MEV_DIR}/"
 RUN cd "${MEV_DIR}" && \
-    curl -fLO "https://github.com/flashbots/mev-boost/releases/download/v${MEVBOOST_VERSION}/${MEV_ARCHIVE}.tar.gz" && \
+    curl -fLO "https://github.com/PBS-Foundation/mev-boost/releases/download/v${MEVBOOST_VERSION}/${MEV_ARCHIVE}.tar.gz" && \
     sha256sum --check --strict --ignore-missing mev-boost.sha256 && \
     tar -xvzf "${MEV_ARCHIVE}.tar.gz" && \
     rm -f "${MEV_ARCHIVE}.tar.gz" README.md && \

@@ -124,6 +124,8 @@ src/staker/
 | `DOCKER` | Set to `true` when running in container | ❌ |
 | `VPN` | Set to `true` to connect to a VPN first. Needs `VPN_USER`, `VPN_PASS`, and an image with the VPN's files, as `make build` makes it | ❌ |
 | `PING_URL` | Address that the node pings while it is well (see Outside Notice). Without one, it sends nothing | ❌ |
+| `BUILDER_URLS` | Builders and relays, separated by commas, that the validator asks for bids after the Gloas fork (see MEV Relays). Without one, it asks none | ❌ |
+| `BUILDER_MAX_PAYMENT` | How much of a payment that they only promise counts in a bid, in Gwei. Without it, none of it does | ❌ |
 
 `make run` takes `ETH_ADDR` from `config.env`, a file beside the `Makefile` that git ignores, and uses no VPN. To use one, add `VPN_USER` and `VPN_PASS` to the file and start the node with `scripts/run.sh`.
 
@@ -156,14 +158,14 @@ make deploy    # Deploy to AWS
 
 [Renovate](https://docs.renovatebot.com/) keeps the packages, the GitHub Actions, and the image's base, geth, Prysm, and uv installer current. `.github/workflows/renovate.yml` runs it daily, after each run that passes on one of its branches, and on dispatch. It uses a GitHub App's token (the secrets `RENOVATE_APP_ID` and `RENOVATE_APP_PRIVATE_KEY`), and ends with a notice until both exist. `renovate.json` holds the rules:
 
-- **Schedule**: pull requests open on the 1st of the month (UTC), and rebase and merge on any day
+- **Schedule**: pull requests open on the 1st of the month (UTC), geth's and Prysm's on any day, since the release for a hard fork can come out days before it. All of them rebase and merge on any day
 - **Release Age**: a release waits 7 days, also in a lock refresh (`exclude-newer` in `pyproject.toml`)
 - **Renovate Merges**: minor, patch, and digest updates of the packages, the Actions, and uv in one pull request, and the monthly `uv.lock` refresh, each once every check passes
 - **A Person Merges**: geth and Prysm, each after a read of its release notes, since a release can change the flags the node passes. Also majors, Python's next minor, and the Ubuntu base image
 - **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`
 - **Lock Refresh**: the packages `pyproject.toml` names without a version (boto3, requests, and rich among them) get no pull request of their own, and move here with everything they bring in
 - **Checks**: Test, and a build of the image that is pushed nowhere, and that fails if a client does not know a flag that the node passes. The jobs that hold a write token or PyPI access skip Renovate's branches
-- **Releases**: every update's commit holds `[skip release]`, so merging one publishes no version. Security updates need the repository's Dependabot alerts on
+- **Releases**: an update's commit holds `[skip release]`, so merging it publishes no version. Those of geth and Prysm go without it, so that a node can get the new client with a version. Security updates need the repository's Dependabot alerts on
 
 ## ⚡ MEV Relays
 
@@ -174,6 +176,17 @@ The node connects to multiple MEV relays for optimal block building:
 **Hoodi**: Flashbots, Aestus, bloXroute, Titan
 
 Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others.
+
+### Gloas Fork
+
+The Gloas fork is set for 2027-01-26, 14:40:23 UTC, on mainnet. From then on, the beacon node gets builders' bids over the network, and MEV-Boost and the relays above have no more part in a block. The node needs no setting for this.
+
+Two optional settings let builders and relays bid directly as well, as [Prysm's guide](https://prysm.offchainlabs.com/docs/validators/builders/) describes:
+
+- `BUILDER_URLS` names the ones that the validator asks for bids.
+- `BUILDER_MAX_PAYMENT` is how much of a payment that they only promise counts in a bid, in Gwei. Without it, only the payment that the chain guarantees counts, and their bids may lose to the node's own block. With it, you rely on them to pay, as with MEV-Boost before the fork.
+
+The validator does not start with a value that Prysm refuses, such as a list that names a builder twice.
 
 ## 🛑 Validator Halt
 
