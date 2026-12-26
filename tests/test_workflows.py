@@ -98,3 +98,24 @@ def test_a_client_update_opens_on_any_day_and_publishes_a_version():
     assert settings["commitMessageSuffix"] in jobs(WORKFLOWS / "release.yml")["version"]
     assert clients["commitMessageSuffix"] == ""
     assert clients["schedule"] == ["* * * * *"]
+
+
+def test_the_guards_job_runs_for_files_that_exist():
+    """A path filter that names a moved file no longer starts the job, and nothing says so."""
+    triggers = (WORKFLOWS / "guard.yml").read_text().split("\npermissions:\n")[0]
+    paths = re.findall(r"^      - (\S+)$", triggers, re.MULTILINE)
+
+    assert len(paths) == 6
+    assert [path for path in paths if not any(ROOT.glob(path))] == []
+
+
+def test_the_guards_job_reaches_no_network_and_holds_up_no_merge():
+    """Renovate merges its own pull requests once every check has passed, but not Prysm's."""
+    guard = jobs(WORKFLOWS / "guard.yml")["guard"]
+
+    assert "docker run --rm --network none " in guard
+    assert "secrets." not in guard
+    assert (
+        "    if: ${{ !startsWith(github.head_ref, 'renovate/')"
+        " || contains(github.head_ref, 'prysm') }}\n"
+    ) in guard
