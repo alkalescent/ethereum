@@ -1,5 +1,6 @@
 """Tests for what the workflows may do, and when."""
 
+import json
 import re
 from pathlib import Path
 
@@ -87,3 +88,13 @@ def test_a_github_release_waits_for_the_pypi_upload():
     release = jobs(WORKFLOWS / "release.yml")["release"]
 
     assert "    needs: [version, publish]\n" in release
+
+
+def test_a_client_update_opens_on_any_day_and_publishes_a_version():
+    """The release for a hard fork can come out days before it, and a node is updated by version."""
+    settings = json.loads((ROOT / "renovate.json").read_text())
+    [clients] = [r for r in settings["packageRules"] if r.get("matchDepNames") == ["geth", "prysm"]]
+
+    assert settings["commitMessageSuffix"] in jobs(WORKFLOWS / "release.yml")["version"]
+    assert clients["commitMessageSuffix"] == ""
+    assert clients["schedule"] == ["* * * * *"]

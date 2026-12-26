@@ -156,14 +156,14 @@ make deploy    # Deploy to AWS
 
 [Renovate](https://docs.renovatebot.com/) keeps the packages, the GitHub Actions, and the image's base, geth, Prysm, and uv installer current. `.github/workflows/renovate.yml` runs it daily, after each run that passes on one of its branches, and on dispatch. It uses a GitHub App's token (the secrets `RENOVATE_APP_ID` and `RENOVATE_APP_PRIVATE_KEY`), and ends with a notice until both exist. `renovate.json` holds the rules:
 
-- **Schedule**: pull requests open on the 1st of the month (UTC), and rebase and merge on any day
+- **Schedule**: pull requests open on the 1st of the month (UTC), geth's and Prysm's on any day, since the release for a hard fork can come out days before it. All of them rebase and merge on any day
 - **Release Age**: a release waits 7 days, also in a lock refresh (`exclude-newer` in `pyproject.toml`)
 - **Renovate Merges**: minor, patch, and digest updates of the packages, the Actions, and uv in one pull request, and the monthly `uv.lock` refresh, each once every check passes
 - **A Person Merges**: geth and Prysm, each after a read of its release notes, since a release can change the flags the node passes. Also majors, Python's next minor, and the Ubuntu base image
 - **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`
 - **Lock Refresh**: the packages `pyproject.toml` names without a version (boto3, requests, and rich among them) get no pull request of their own, and move here with everything they bring in
 - **Checks**: Test, and a build of the image that is pushed nowhere, and that fails if a client does not know a flag that the node passes. The jobs that hold a write token or PyPI access skip Renovate's branches
-- **Releases**: every update's commit holds `[skip release]`, so merging one publishes no version. Security updates need the repository's Dependabot alerts on
+- **Releases**: an update's commit holds `[skip release]`, so merging it publishes no version. Those of geth and Prysm go without it, so that a node can get the new client with a version. Security updates need the repository's Dependabot alerts on
 
 ## ⚡ MEV Relays
 
