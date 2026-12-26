@@ -10,9 +10,13 @@ import sys
 from itertools import product
 from unittest.mock import MagicMock
 
+from staker import node
 from staker.node import Node
 
 CLIENTS = (Node._execution, Node._consensus, Node._validation, Node._mev)
+# Their flags are only passed with the settings, which a build does not have
+node.BUILDER_URLS = "https://builder.example"
+node.BUILDER_MAX_PAYMENT = "1"
 
 
 def complaint(cmd: list[str]) -> str:

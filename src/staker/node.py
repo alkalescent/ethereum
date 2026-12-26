@@ -25,6 +25,8 @@ from rich.text import Text
 from staker.config import (
     ATTESTATION_WAIT,
     AWS,
+    BUILDER_MAX_PAYMENT,
+    BUILDER_URLS,
     DEV,
     DOCKER,
     EPOCH,
@@ -185,7 +187,9 @@ class Node:
         Returns:
             The subprocess.Popen handle.
         """
-        print(f"Running cmd: {' '.join(cmd)}")
+        # A builder's address can hold a token, and Prysm's own log leaves that out as well
+        shown = ["--builder-urls=***" if arg.startswith("--builder-urls=") else arg for arg in cmd]
+        print(f"Running cmd: {' '.join(shown)}")
         # The VPN's password, the ping's address and, in AWS, the one of the task role's keys
         secrets = ("VPN_", "PING_", "AWS_")
         env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
@@ -261,6 +265,11 @@ class Node:
             f"--wallet-password-file={self.prysm_wallet_dir}/password.txt",
             f"--{self.network}",
         ]
+        if BUILDER_URLS:
+            args.append(f"--builder-urls={BUILDER_URLS}")
+        if BUILDER_MAX_PAYMENT:
+            args.append(f"--builder-max-execution-payment={BUILDER_MAX_PAYMENT}")
+
         cmd = ["validator"] + args
         return self._run_cmd(cmd)
 

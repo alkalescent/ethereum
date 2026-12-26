@@ -10,6 +10,12 @@ import os
 DEPLOY_ENV: str = os.environ["DEPLOY_ENV"]
 ETH_ADDR: str = os.environ["ETH_ADDR"]
 DEV: bool = DEPLOY_ENV.lower() == "dev"
+# Builders and relays, separated by commas, that the validator itself asks for bids from the
+# Gloas fork on, when MEV-Boost has no more part in a block. Without one, it asks none.
+BUILDER_URLS: str = os.environ.get("BUILDER_URLS", "")
+# How much of a payment that they only promise counts in a bid, in Gwei. Without it, Prysm
+# counts nothing but the payment that the chain guarantees.
+BUILDER_MAX_PAYMENT: str = os.environ.get("BUILDER_MAX_PAYMENT", "")
 
 # Process management
 KILL_TIME: int = 30

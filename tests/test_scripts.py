@@ -105,6 +105,25 @@ def test_run_passes_the_ping_address_on_if_there_is_one(tmp_path, settings):
 
 
 @pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {
+            "BUILDER_URLS": "https://a.example,https://b.example#0x01",
+            "BUILDER_MAX_PAYMENT": "250000000",
+        },
+    ],
+)
+def test_run_passes_the_builders_on_if_there_are_any(tmp_path, settings):
+    args = docker_args(
+        "run.sh", tmp_path, ETH_ADDR="0x0", VPN_USER="", VPN_PASS="", VPN="false", **settings
+    )
+
+    for name in ("BUILDER_URLS", "BUILDER_MAX_PAYMENT"):
+        assert f"{name}={settings.get(name, '')}" in args
+
+
+@pytest.mark.parametrize(
     ("answers", "ended"),
     [
         ("", True),
@@ -196,6 +215,14 @@ def test_the_image_does_not_build_with_a_flag_that_a_client_does_not_know(tmp_pa
 
     assert result.returncode == 1
     assert f"{client} on hoodi: Incorrect Usage: " in result.stderr
+
+
+@pytest.mark.parametrize("flag", ["--builder-urls", "--builder-max-execution-payment"])
+def test_the_image_does_not_build_without_the_flag_of_an_optional_setting(tmp_path, flag):
+    result = check_flags(tmp_path, validator=f"*no-such-flag*|*{flag}=*")
+
+    assert result.returncode == 1
+    assert "validator on mainnet: Incorrect Usage: " in result.stderr
 
 
 def test_the_flag_check_fails_if_a_client_refuses_nothing(tmp_path):
