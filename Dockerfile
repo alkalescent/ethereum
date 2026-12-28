@@ -122,7 +122,6 @@ ENV PATH="${PATH}:${MEV_DIR}"
 
 # Setup VPN configs (if VPN=true)
 # Install build deps, run setup, clean up - all in one layer to avoid bloat
-WORKDIR "${ETH_DIR}"
 COPY vpn vpn
 RUN if [ "${VPN}" = "true" ]; then \
         make ci && \
