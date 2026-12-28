@@ -115,4 +115,3 @@ jobs:
         tag_name: ${{ needs.version.outputs.new_version }}
         generate_release_notes: true
         draft: false
-        prerelease: ${{ contains(needs.version.outputs.new_version, 'alpha') || contains(needs.version.outputs.new_version, 'beta') || contains(needs.version.outputs.new_version, 'rc') }}

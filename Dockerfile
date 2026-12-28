@@ -10,11 +10,9 @@ ENV HOME="/root"
 
 # Configure env vars
 ARG DEPLOY_ENV
-ARG VERSION
 ARG ARCH
 ARG VPN
 ENV DEPLOY_ENV="${DEPLOY_ENV:-prod}"
-ENV VERSION="${VERSION}"
 ENV ARCH="${ARCH:-arm64}"
 ENV VPN="${VPN:-false}"
 ENV ETH_DIR="${HOME}/ethereum"
@@ -124,7 +122,6 @@ ENV PATH="${PATH}:${MEV_DIR}"
 
 # Setup VPN configs (if VPN=true)
 # Install build deps, run setup, clean up - all in one layer to avoid bloat
-WORKDIR "${ETH_DIR}"
 COPY vpn vpn
 RUN if [ "${VPN}" = "true" ]; then \
         make ci && \

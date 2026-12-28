@@ -1,6 +1,7 @@
 name: Deploy
 
 # A pull request only builds the image. Everything that needs AWS takes a run by hand.
+# Set AWS=true in repo variables to enable full deploy, otherwise dry-run
 on:
   pull_request:
     branches: [master]
@@ -16,8 +17,6 @@ env:
   DEPLOY_ENV: ${{ fromJSON('["dev", "prod"]')[github.ref_name == 'master'] }}
   # A pull request builds for amd64, as make build does, and AWS runs arm64
   ARCH: ${{ github.event_name == 'pull_request' && 'amd64' || 'arm64' }}
-  # Set AWS=true in repo variables to enable full deploy, otherwise dry-run
-  AWS: ${{ vars.AWS || 'false' }}
 
 jobs:
   build:
@@ -75,7 +74,6 @@ jobs:
           push: ${{ github.event_name == 'workflow_dispatch' && vars.AWS == 'true' }}
           build-args: |
             DEPLOY_ENV=${{ env.DEPLOY_ENV }}
-            VERSION=${{ env.IMAGE_TAG }}
             ARCH=${{ env.ARCH }}
             GETH_VERSION=${{ steps.versions.outputs.GETH_VERSION }}
             GETH_COMMIT=${{ steps.versions.outputs.GETH_COMMIT }}
