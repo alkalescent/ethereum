@@ -86,3 +86,36 @@ def test_the_image_downloads_from_the_repository_that_names_the_version(update, 
     dockerfile = (SCRIPT.parents[1] / "Dockerfile").read_text()
 
     assert f"https://github.com/{update.REPOS[client]}/releases/download/" in dockerfile
+
+
+def test_writes_distinct_client_versions(update, github, mocker):
+    tags = {"geth": "v2.3", "prysm": "v3.4", "mevboost": "v1.2"}
+    releases = {update.REPOS[name]: {"tag_name": tag} for name, tag in tags.items()}
+    mocker.patch.object(update, "get_latest_release", side_effect=releases.__getitem__)
+    github["/go-ethereum/commits/v2.3"] = github.pop("/go-ethereum/commits/v1.2")
+
+    assert update.main() == 0
+
+    assert update.VERSIONS_FILE.read_text().splitlines()[1:] == [
+        "GETH_VERSION=2.3",
+        "GETH_COMMIT=abcd1234",
+        "PRYSM_VERSION=3.4",
+        "MEVBOOST_VERSION=1.2",
+    ]
+
+
+def test_a_failed_release_update_fails_the_command(update, github, mocker):
+    update.get_current_branch.return_value = "test"
+    publish = mocker.patch.object(update, "git_commit_and_push", return_value=False)
+
+    assert update.main() == 1
+    publish.assert_called_once()
+
+
+@pytest.mark.parametrize("branch", ["main", "master"])
+def test_the_default_branch_does_not_publish_versions(update, github, mocker, branch):
+    update.get_current_branch.return_value = branch
+    publish = mocker.patch.object(update, "git_commit_and_push")
+
+    assert update.main() == 0
+    publish.assert_not_called()

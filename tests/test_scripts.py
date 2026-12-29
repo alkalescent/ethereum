@@ -231,3 +231,17 @@ def test_the_flag_check_fails_if_a_client_refuses_nothing(tmp_path):
 
     assert result.returncode == 1
     assert "validator takes a flag that does not exist" in result.stderr
+
+
+@pytest.mark.parametrize("network", ["dev", "prod"])
+def test_deploy_reads_the_snapshot_for_the_requested_network(tmp_path, network):
+    body = """
+printf "%s\\n" "$*" >> aws-args
+case $1 in ssm) echo snap-1;; ec2) exit 254;; esac
+"""
+    run("deploy.sh", tmp_path, "aws", body, DEPLOY_ENV=network)
+
+    parameter, snapshot = (tmp_path / "aws-args").read_text().splitlines()
+    assert f" --names {network}_staking_snapshot " in parameter
+    assert " --query Parameters[0].Value " in parameter
+    assert " --snapshot-ids snap-1 " in snapshot
