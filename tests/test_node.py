@@ -946,19 +946,6 @@ time.sleep(60)
         assert monotonic() - start < 4
         assert "PREFIX last line" in capsys.readouterr().out
 
-    def test_a_stop_is_marked_before_it_signals_the_clients(self, node, mocker):
-        """From then on, main's signal handler does nothing."""
-        marks = []
-        mocker.patch.object(
-            node,
-            "_handle_gracefully",
-            side_effect=lambda: marks.append(node.kill_in_progress),
-        )
-
-        node.stop()
-
-        assert marks == [True]
-
     def test_stop_creates_snapshot_if_draining(self, node, mocker):
         """Test draining logic creates snapshot."""
         mocker.patch.object(node, "_handle_gracefully")
@@ -1355,6 +1342,35 @@ class TestNodeStart:
 
         client.send_signal.assert_called_once_with(signal.SIGINT)
 
+    @pytest.mark.parametrize("vpn", [False, True])
+    def test_a_stop_while_a_process_starts_reaches_it(
+        self, node, mocker, client, clock, tmp_path, vpn
+    ):
+        """It runs before the node has its handle. Geth is the first one, or else OpenVPN."""
+        mocker.patch.dict(os.environ, {"VPN_USER": "user", "VPN_PASS": "pass"})
+        mocker.patch("staker.node.VPN", vpn)
+        mocker.patch("staker.node.tempfile.tempdir", str(tmp_path))
+        mocker.patch("staker.node.glob", return_value=["config/us1.tcp.ovpn"])
+        mocker.patch("staker.node.get_public_ip", return_value="192.0.2.1")
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch("staker.node.Node", return_value=node)
+        handlers = {}
+        mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
+
+        def start(*_, **__):
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return client
+
+        popen = mocker.patch("staker.node.subprocess.Popen", side_effect=start)
+
+        with pytest.raises(SystemExit):
+            main()
+
+        assert popen.call_args.args[0][0] == ("openvpn" if vpn else "geth")
+        popen.assert_called_once()
+        client.send_signal.assert_called_once_with(signal.SIGINT)
+        assert not list(tmp_path.glob("vpn_creds_*"))
+
     def test_a_stop_during_the_vpn_wait_reaches_openvpn(self, node, mocker, client, tmp_path):
         """On a host, a VPN left behind would keep all of its traffic."""
         mocker.patch("staker.node.VPN", True)
@@ -1437,15 +1453,15 @@ class TestPrefixedStream:
 def test_main_stops_the_node_on_a_signal(mocker, signum):
     """The handlers are in place before the first client starts, and act only once."""
     node = mocker.patch("staker.node.Node").return_value
-    node.kill_in_progress = False
+    node.kill_in_progress = node.starting_process = False
     handlers = {}
     mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
     node.run.side_effect = lambda: handlers[signum](signum, None)
     ended = []
 
     def stop():
-        node.kill_in_progress = True
-        # The clients panic after repeated interrupts, and a snapshot would be made twice
+        # The clients panic after repeated interrupts, and a snapshot would be made twice.
+        # The second one can come before stop() has done anything.
         handlers[signum](signum, None)
         ended.append(True)
 
