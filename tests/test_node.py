@@ -1295,6 +1295,19 @@ class TestNodeVPN:
         assert "openvpn" in mock_run.call_args[0][0]
         assert creds_path in mock_run.call_args[0][0]
 
+    @pytest.mark.parametrize("configs", [["config/us1.tcp.ovpn"], []])
+    def test_a_vpn_that_cannot_start_leaves_no_credentials(self, node, mocker, tmp_path, configs):
+        """Without openvpn or its configs, as on a host that never downloaded them."""
+        mocker.patch.dict(os.environ, {"VPN_USER": "testuser", "VPN_PASS": "testpass"})
+        mocker.patch("staker.node.tempfile.tempdir", str(tmp_path))
+        mocker.patch("staker.node.glob", return_value=configs)
+        mocker.patch("staker.node.subprocess.Popen", side_effect=FileNotFoundError)
+
+        with pytest.raises((FileNotFoundError, IndexError)):
+            node._vpn()
+
+        assert not list(tmp_path.glob("vpn_creds_*"))
+
 
 class TestNodeStart:
     """Tests for the start method."""

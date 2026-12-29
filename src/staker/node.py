@@ -300,14 +300,19 @@ class Node:
 
         # Create temp file with 0600 permissions (owner read/write only)
         fd, creds_path = tempfile.mkstemp(prefix="vpn_creds_", text=True)
-        os.chmod(creds_path, 0o600)
-        with os.fdopen(fd, "w") as file:
-            file.write(f"{vpn_user}\n{vpn_pass}")
+        try:
+            os.chmod(creds_path, 0o600)
+            with os.fdopen(fd, "w") as file:
+                file.write(f"{vpn_user}\n{vpn_pass}")
 
-        cfg = choice(glob("config/us*.tcp.ovpn"))
-        args = ["--config", cfg, "--auth-user-pass", creds_path]
-        cmd = ["openvpn"] + args
-        return self._run_cmd(cmd), creds_path
+            cfg = choice(glob("config/us*.tcp.ovpn"))
+            args = ["--config", cfg, "--auth-user-pass", creds_path]
+            cmd = ["openvpn"] + args
+            return self._run_cmd(cmd), creds_path
+        except BaseException:
+            # No config, no openvpn, or a stop: nobody else knows the path
+            self._cleanup_creds(creds_path)
+            raise
 
     def _cleanup_creds(self, path: str | None) -> None:
         """Remove credentials file if it exists.
