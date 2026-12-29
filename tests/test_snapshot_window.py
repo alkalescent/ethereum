@@ -23,7 +23,9 @@ class Clock:
         self.current = START
 
     def now(self, tz: Any = None) -> datetime:
-        return self.current
+        if tz is None:
+            return (self.current - timedelta(hours=5)).replace(tzinfo=None)
+        return self.current.astimezone(tz)
 
 
 class FakeEC2:
@@ -245,7 +247,10 @@ class TestPurgeKeeps:
         completed, pending = ec2.add(95), ec2.add(1, "pending")
         ec2.stuck.add(pending)
         ec2.template_snapshot = ssm.value = pending
-        snap.backup()
+        previous_count = len(ec2.snapshots)
+        result = snap.backup()
+        assert result is not None and result["SnapshotId"] == pending
+        assert len(ec2.snapshots) == previous_count
         assert ec2.deleted == []
         assert completed in ec2.snapshots
 

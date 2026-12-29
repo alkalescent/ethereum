@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 from itertools import chain, pairwise, repeat
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -226,16 +227,17 @@ class TestNodeProcessState:
         processes = [{"process": mock_proc1}, {"process": mock_proc2}]
         assert node._all_processes_are_dead(processes) is False
 
-    def test_a_client_that_ended_is_named_with_its_exit_code(self, node, capsys):
+    @pytest.mark.parametrize("exit_code", [0, -9])
+    def test_a_client_that_ended_is_named_with_its_exit_code(self, node, capsys, exit_code):
         """The restart of all four follows, and the log doesn't show which one caused it."""
-        for prefix, code in (("<<< EXECUTION >>>", None), ("[[[ CONSENSUS ]]]", -9)):
+        for prefix, code in (("<<< EXECUTION >>>", None), ("[[[ CONSENSUS ]]]", exit_code)):
             process = MagicMock(returncode=code)
             process.poll.return_value = code
             node._add_process(process, prefix)
 
         assert node._any_process_is_dead(node.processes) is True
 
-        assert capsys.readouterr().out == "[[[ CONSENSUS ]]] ended with code -9\n"
+        assert capsys.readouterr().out == f"[[[ CONSENSUS ]]] ended with code {exit_code}\n"
 
     def test_any_process_is_dead_false(self, node):
         mock_proc1 = MagicMock()
@@ -557,13 +559,28 @@ class TestNodeValidatorRestart:
 
         assert not os.path.exists(node.halt_file)
 
+    def test_halt_follows_the_wallet(self, node, clients):
+        wallet = Path(node.prysm_wallet_dir)
+        wallet.mkdir(parents=True)
+        (wallet.parent / "HALTED").touch()
+
+        node._start()
+
+        clients.validation.assert_not_called()
+
     def test_a_halt_file_made_by_hand_keeps_a_restart_from_starting_the_validator(
         self, node, mocker, clock, clients
     ):
         self._running(node)
-        node.processes[2]["process"].poll.return_value = 0
-        os.makedirs(os.path.dirname(node.halt_file))
-        open(node.halt_file, "w").close()
+        validator = node.processes[2]["process"]
+        halt = Path(node.halt_file)
+        halt.parent.mkdir(parents=True)
+
+        def finish(_signal):
+            halt.touch()
+            validator.poll.return_value = 0
+
+        validator.send_signal.side_effect = finish
 
         node._restart_validator()
 
@@ -946,29 +963,25 @@ time.sleep(60)
         assert monotonic() - start < 4
         assert "PREFIX last line" in capsys.readouterr().out
 
-    def test_a_stop_is_marked_before_it_signals_the_clients(self, node, mocker):
-        """From then on, main's signal handler does nothing."""
-        marks = []
-        mocker.patch.object(
-            node,
-            "_handle_gracefully",
-            side_effect=lambda: marks.append(node.kill_in_progress),
-        )
+    def test_stop_publishes_the_snapshot_after_the_clients_exit(self, node, mocker, clock):
+        client = MagicMock()
+        client.poll.return_value = None
+        client.send_signal.side_effect = lambda _: setattr(client.poll, "return_value", 0)
+        node._add_process(client, "VALIDATOR")
+        snap = node.snapshot
+        mocker.patch.object(snap, "instance_is_draining", return_value=True)
+        calls = []
+
+        def create():
+            assert client.poll() == 0
+            calls.append("create")
+
+        mocker.patch.object(snap, "force_create", side_effect=create)
+        mocker.patch.object(snap, "update", side_effect=lambda: calls.append("publish"))
 
         node.stop()
 
-        assert marks == [True]
-
-    def test_stop_creates_snapshot_if_draining(self, node, mocker):
-        """Test draining logic creates snapshot."""
-        mocker.patch.object(node, "_handle_gracefully")
-        mocker.patch.object(node.snapshot, "instance_is_draining", return_value=True)
-        mocker.patch.object(node.snapshot, "force_create")
-        mocker.patch.object(node.snapshot, "update")
-
-        node.stop()
-
-        node.snapshot.force_create.assert_called_once()
+        assert calls == ["create", "publish"]
 
     def test_stop_skips_the_snapshot_of_a_stale_instance(self, node, mocker):
         node.terminating = True
@@ -1202,6 +1215,23 @@ class TestNodeClientProcesses:
         folder = [f"--datadir={node.geth_data_dir}"] if docker else []
         assert mock_run.call_args[0][0] == ["geth", "--hoodi", *folder]
 
+    @pytest.mark.parametrize("client", ["_consensus", "_validation"])
+    def test_clients_use_the_configured_fee_address(self, node, mocker, client):
+        address = f"0x{123:040x}"
+        mocker.patch("staker.node.ETH_ADDR", address)
+        run = mocker.patch.object(node, "_run_cmd")
+
+        getattr(node, client)()
+
+        assert f"--suggested-fee-recipient={address}" in run.call_args.args[0]
+
+    def test_consensus_uses_the_execution_socket(self, node, mocker):
+        run = mocker.patch.object(node, "_run_cmd")
+
+        node._consensus()
+
+        assert f"--execution-endpoint={node.geth_data_dir}/geth.ipc" in run.call_args.args[0]
+
     def test_consensus_leaves_the_checkpoint_to_prysm(self, node, mocker):
         """Prysm asks the server once, for an empty database. The node itself never does."""
         get = mocker.patch("requests.get")
@@ -1308,6 +1338,19 @@ class TestNodeVPN:
         assert "openvpn" in mock_run.call_args[0][0]
         assert creds_path in mock_run.call_args[0][0]
 
+    @pytest.mark.parametrize("configs", [["config/us1.tcp.ovpn"], []])
+    def test_a_vpn_that_cannot_start_leaves_no_credentials(self, node, mocker, tmp_path, configs):
+        """Without openvpn or its configs, as on a host that never downloaded them."""
+        mocker.patch.dict(os.environ, {"VPN_USER": "testuser", "VPN_PASS": "testpass"})
+        mocker.patch("staker.node.tempfile.tempdir", str(tmp_path))
+        mocker.patch("staker.node.glob", return_value=configs)
+        mocker.patch("staker.node.subprocess.Popen", side_effect=FileNotFoundError)
+
+        with pytest.raises((FileNotFoundError, IndexError)):
+            node._vpn()
+
+        assert not list(tmp_path.glob("vpn_creds_*"))
+
 
 class TestNodeStart:
     """Tests for the start method."""
@@ -1354,6 +1397,35 @@ class TestNodeStart:
         node.stop()
 
         client.send_signal.assert_called_once_with(signal.SIGINT)
+
+    @pytest.mark.parametrize("vpn", [False, True])
+    def test_a_stop_while_a_process_starts_reaches_it(
+        self, node, mocker, client, clock, tmp_path, vpn
+    ):
+        """It runs before the node has its handle. Geth is the first one, or else OpenVPN."""
+        mocker.patch.dict(os.environ, {"VPN_USER": "user", "VPN_PASS": "pass"})
+        mocker.patch("staker.node.VPN", vpn)
+        mocker.patch("staker.node.tempfile.tempdir", str(tmp_path))
+        mocker.patch("staker.node.glob", return_value=["config/us1.tcp.ovpn"])
+        mocker.patch("staker.node.get_public_ip", return_value="192.0.2.1")
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mocker.patch("staker.node.Node", return_value=node)
+        handlers = {}
+        mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
+
+        def start(*_, **__):
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return client
+
+        popen = mocker.patch("staker.node.subprocess.Popen", side_effect=start)
+
+        with pytest.raises(SystemExit):
+            main()
+
+        assert popen.call_args.args[0][0] == ("openvpn" if vpn else "geth")
+        popen.assert_called_once()
+        client.send_signal.assert_called_once_with(signal.SIGINT)
+        assert not list(tmp_path.glob("vpn_creds_*"))
 
     def test_a_stop_during_the_vpn_wait_reaches_openvpn(self, node, mocker, client, tmp_path):
         """On a host, a VPN left behind would keep all of its traffic."""
@@ -1437,15 +1509,15 @@ class TestPrefixedStream:
 def test_main_stops_the_node_on_a_signal(mocker, signum):
     """The handlers are in place before the first client starts, and act only once."""
     node = mocker.patch("staker.node.Node").return_value
-    node.kill_in_progress = False
+    node.kill_in_progress = node.starting_process = False
     handlers = {}
     mocker.patch("staker.node.signal.signal", side_effect=handlers.__setitem__)
     node.run.side_effect = lambda: handlers[signum](signum, None)
     ended = []
 
     def stop():
-        node.kill_in_progress = True
-        # The clients panic after repeated interrupts, and a snapshot would be made twice
+        # The clients panic after repeated interrupts, and a snapshot would be made twice.
+        # The second one can come before stop() has done anything.
         handlers[signum](signum, None)
         ended.append(True)
 

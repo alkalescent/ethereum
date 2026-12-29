@@ -158,6 +158,9 @@ class Node:
         ipc_postfix = "/geth.ipc"
         self.ipc_path = self.geth_data_dir + ipc_postfix
         self.kill_in_progress = False
+        # From before a process starts until it is in self.processes, a stop has to wait
+        self.starting_process = False
+        self.stop_waits = False
         self.terminating = False
         self.processes: list[ProcessMeta] = []
         self.streams: list[PrefixedStream] = []
@@ -193,6 +196,7 @@ class Node:
         # The VPN's password, the ping's address and, in AWS, the one of the task role's keys
         secrets = ("VPN_", "PING_", "AWS_")
         env = {name: os.environ[name] for name in os.environ if not name.startswith(secrets)}
+        self.starting_process = True
         process = subprocess.Popen(
             cmd,
             env=env,
@@ -296,14 +300,19 @@ class Node:
 
         # Create temp file with 0600 permissions (owner read/write only)
         fd, creds_path = tempfile.mkstemp(prefix="vpn_creds_", text=True)
-        os.chmod(creds_path, 0o600)
-        with os.fdopen(fd, "w") as file:
-            file.write(f"{vpn_user}\n{vpn_pass}")
+        try:
+            os.chmod(creds_path, 0o600)
+            with os.fdopen(fd, "w") as file:
+                file.write(f"{vpn_user}\n{vpn_pass}")
 
-        cfg = choice(glob("config/us*.tcp.ovpn"))
-        args = ["--config", cfg, "--auth-user-pass", creds_path]
-        cmd = ["openvpn"] + args
-        return self._run_cmd(cmd), creds_path
+            cfg = choice(glob("config/us*.tcp.ovpn"))
+            args = ["--config", cfg, "--auth-user-pass", creds_path]
+            cmd = ["openvpn"] + args
+            return self._run_cmd(cmd), creds_path
+        except BaseException:
+            # No config, no openvpn, or a stop: nobody else knows the path
+            self._cleanup_creds(creds_path)
+            raise
 
     def _cleanup_creds(self, path: str | None) -> None:
         """Remove credentials file if it exists.
@@ -317,6 +326,8 @@ class Node:
     def _add_process(self, process: subprocess.Popen[bytes], prefix: str) -> None:
         """Manage a process as soon as it runs, so that a stop during the start reaches it.
 
+        A stop that came while the process was starting goes on from here.
+
         Args:
             process: The started process.
             prefix: Log message prefix.
@@ -325,6 +336,9 @@ class Node:
         assert stdout is not None
         self.processes.append({"process": process, "prefix": prefix})
         self.streams.append(PrefixedStream(stdout, prefix))
+        self.starting_process = False
+        if self.stop_waits:
+            sys.exit()
 
     def _wait_for_vpn(self) -> None:
         """Connect to a VPN, and wait until the public IP address has changed.
@@ -335,10 +349,9 @@ class Node:
 
         while True:
             vpn_process, creds_path = self._vpn()
-            self._add_process(vpn_process, "xxx OPENVPN__ xxx")
-            deadline = monotonic() + VPN_TIMEOUT
-
             try:
+                self._add_process(vpn_process, "xxx OPENVPN__ xxx")
+                deadline = monotonic() + VPN_TIMEOUT
                 while monotonic() < deadline:
                     print("Waiting for VPN...")
                     sleep(VPN_TIMEOUT / 3)
@@ -714,7 +727,6 @@ class Node:
 
     def stop(self) -> None:
         """Stop the node gracefully, and create a final snapshot if it is draining."""
-        self.kill_in_progress = True
         stopped = self._handle_gracefully()
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
         if self.snapshot.instance_is_draining() and not self.terminating:
@@ -731,7 +743,9 @@ def main() -> None:
     def handle_signal(*_) -> None:
         # The stop can't run in here: it prints, and Python lets no handler print while it
         # interrupts a print. Once the stop has begun, another signal changes nothing.
-        if not node.kill_in_progress:
+        if node.starting_process:
+            node.stop_waits = True
+        elif not node.kill_in_progress:
             sys.exit()
 
     signal.signal(signal.SIGINT, handle_signal)
@@ -739,6 +753,8 @@ def main() -> None:
     try:
         node.run()
     finally:
+        # Out here, since a second signal on the way into stop() would end it
+        node.kill_in_progress = True
         node.stop()
 
 

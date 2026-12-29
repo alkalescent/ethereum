@@ -95,7 +95,12 @@ class TestSnapshot:
         snapshot.volume_id = "vol-abc"
         result = snapshot.force_create()
 
-        mock_ec2.create_snapshot.assert_called_once()
+        mock_ec2.create_snapshot.assert_called_once_with(
+            VolumeId="vol-abc",
+            TagSpecifications=[
+                {"ResourceType": "snapshot", "Tags": [{"Key": "type", "Value": snapshot.tag}]}
+            ],
+        )
         assert result["SnapshotId"] == "snap-123"
 
     def test_get_snapshots(self, mock_boto3, mocker):
@@ -108,6 +113,9 @@ class TestSnapshot:
         snapshot = Snapshot()
         snapshots = snapshot._get_snapshots()
 
+        mock_ec2.describe_snapshots.assert_called_once_with(
+            Filters=[{"Name": "tag:type", "Values": [snapshot.tag]}], OwnerIds=["self"]
+        )
         assert len(snapshots) == 2
         assert snapshots[0]["SnapshotId"] == "snap-1"
 
@@ -146,6 +154,7 @@ class TestSnapshot:
         snapshot._put_param("snap-123")
 
         mock_ssm.put_parameter.assert_called_once()
+        assert mock_ssm.put_parameter.call_args.kwargs["Overwrite"] is True
 
     def test_get_param_returns_value(self, mock_boto3, mocker):
         mock_ssm = MagicMock()
@@ -264,6 +273,10 @@ class TestSnapshot:
         result = snapshot.update()
 
         assert result is True
+        mappings = snapshot.ec2.create_launch_template_version.call_args.kwargs[
+            "LaunchTemplateData"
+        ]["BlockDeviceMappings"]
+        assert mappings == [{"DeviceName": "/dev/sdx", "Ebs": {"SnapshotId": "snap-new"}}]
 
     def _stub_outdated_instance(self, snapshot, mocker, snapshots, template_version=1):
         """Stub a group whose running instance uses launch template version 1."""
@@ -319,8 +332,8 @@ class TestSnapshot:
             snapshot,
             mocker,
             [
-                {"SnapshotId": "snap-new", "StartTime": now, "State": "pending"},
                 {"SnapshotId": "snap-old", "StartTime": now - timedelta(1), "State": "completed"},
+                {"SnapshotId": "snap-new", "StartTime": now, "State": "pending"},
             ],
         )
         put_param = mocker.patch.object(snapshot, "_put_param")
@@ -343,16 +356,23 @@ class TestSnapshot:
 
         assert result is False
 
-    def test_update_replaces_instance_behind_snapshot_of_other_volume(self, mock_boto3, mocker):
+    @pytest.mark.parametrize("group_version", ["1", "$Latest"])
+    def test_update_replaces_instance_behind_snapshot_of_other_volume(
+        self, mock_boto3, mocker, group_version
+    ):
         """Test an instance restored from an older snapshot is replaced."""
         snapshot = Snapshot()
         latest = {"SnapshotId": "snap-new", "VolumeId": "vol-other", "StartTime": datetime.now(UTC)}
         self._stub_outdated_instance(snapshot, mocker, [latest])
         mocker.patch.object(snapshot, "_get_curr_snapshot_id", return_value="snap-old")
+        [group] = snapshot.auto.describe_auto_scaling_groups.return_value["AutoScalingGroups"]
+        group["LaunchTemplate"]["Version"] = group_version
+        group["Instances"].insert(0, {"InstanceId": "i-other", "LaunchTemplate": {"Version": "2"}})
 
         result = snapshot.update()
 
         assert result is True
+        assert snapshot.auto.update_auto_scaling_group.called is (group_version == "1")
 
     def test_update_keeps_instance_without_snapshots(self, mock_boto3, mocker):
         """Test a group update with no snapshot to restore keeps the instance."""
@@ -369,9 +389,14 @@ class TestSnapshot:
         snapshot = Snapshot()
         snapshot.instance_id = "i-123"
 
-        snapshot.ecs.list_container_instances.return_value = {"containerInstanceArns": ["arn:1"]}
+        snapshot.ecs.list_container_instances.return_value = {
+            "containerInstanceArns": ["arn:1", "arn:2"]
+        }
         snapshot.ecs.describe_container_instances.return_value = {
-            "containerInstances": [{"ec2InstanceId": "i-123", "status": "DRAINING"}]
+            "containerInstances": [
+                {"ec2InstanceId": "i-other", "status": "ACTIVE"},
+                {"ec2InstanceId": "i-123", "status": "DRAINING"},
+            ]
         }
 
         assert snapshot.instance_is_draining() is True

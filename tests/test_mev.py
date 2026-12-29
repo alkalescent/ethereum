@@ -59,12 +59,14 @@ class TestBooster:
         assert "https://good.relay" in relays
         assert "https://another.good" in relays
 
-    def test_get_relays_returns_all_on_error(self, mocker):
+    @pytest.mark.parametrize("first_answer", [None, 0.1])
+    def test_get_relays_returns_all_on_error(self, mocker, first_answer):
         """Verify fallback to all relays when testing fails."""
         booster = Booster()
 
-        # Mock ping to return None for all (simulating network failure)
-        mocker.patch.object(booster, "ping", return_value=None)
+        mocker.patch.object(
+            booster, "ping", side_effect=lambda relay: first_answer if relay.endswith("1") else None
+        )
         mocker.patch("staker.mev.RELAYS", ["https://relay1", "https://relay2"])
         mocker.patch("staker.mev.sleep")
 
@@ -72,6 +74,18 @@ class TestBooster:
 
         # Should return original RELAYS as fallback
         assert relays == ["https://relay1", "https://relay2"]
+
+    def test_a_failed_relay_is_not_retried(self, mocker):
+        booster = Booster()
+        ping = mocker.patch.object(
+            booster, "ping", side_effect=lambda relay: None if "bad" in relay else 0.1
+        )
+        mocker.patch("staker.mev.RELAYS", ["https://bad.example", "https://good.example"])
+        mocker.patch("staker.mev.sleep")
+
+        booster.get_relays()
+
+        assert ping.call_args_list.count(mocker.call("https://bad.example")) == 1
 
     def test_get_relays_keeps_relays_that_answer_equally_fast(self, mocker):
         booster = Booster()
