@@ -161,11 +161,13 @@ class Node:
         # From before a process starts until it is in self.processes, a stop has to wait
         self.starting_process = False
         self.stop_waits = False
-        self.terminating = False
+        # The volume may be behind until run() has checked it, so a stop takes no snapshot of it
+        self.terminating = True
         self.processes: list[ProcessMeta] = []
         self.streams: list[PrefixedStream] = []
         self.relays: list[str] = []
         self.runner_failed_at: float | None = None
+        self.creds_path: str | None = None
         # The validator stays off while this file exists. It is beside the wallet, so
         # nothing can mount the keys without it.
         self.halt_file = f"{os.path.dirname(self.prysm_wallet_dir)}/HALTED"
@@ -300,6 +302,7 @@ class Node:
 
         # Create temp file with 0600 permissions (owner read/write only)
         fd, creds_path = tempfile.mkstemp(prefix="vpn_creds_", text=True)
+        self.creds_path = creds_path
         try:
             os.chmod(creds_path, 0o600)
             with os.fdopen(fd, "w") as file:
@@ -682,11 +685,11 @@ class Node:
         and handles restarts when needed.
         """
         if self.snapshot.update():
-            self.terminating = True
             self.snapshot.terminate()
             while self.terminating:
                 print("Waiting for stale EC2 instance to terminate...")
                 sleep(5)
+        self.terminating = False
 
         while True:
             self.most_recent = self.snapshot.backup()
@@ -727,6 +730,8 @@ class Node:
 
     def stop(self) -> None:
         """Stop the node gracefully, and create a final snapshot if it is draining."""
+        # A stop that came while _wait_for_vpn removed the file left it. No signal ends this.
+        self._cleanup_creds(self.creds_path)
         stopped = self._handle_gracefully()
         print("Node stopped" if stopped else "A client is still running after SIGKILL")
         if self.snapshot.instance_is_draining() and not self.terminating:
@@ -756,6 +761,10 @@ def main() -> None:
         # Out here, since a second signal on the way into stop() would end it
         node.kill_in_progress = True
         node.stop()
+        survivor = not node._all_processes_are_dead(node.processes)
+        if survivor and isinstance(sys.exception(), SystemExit):
+            # Whatever restarts the node must not take this for a clean stop
+            sys.exit(1)
 
 
 if __name__ == "__main__":

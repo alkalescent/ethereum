@@ -964,6 +964,7 @@ time.sleep(60)
         assert "PREFIX last line" in capsys.readouterr().out
 
     def test_stop_publishes_the_snapshot_after_the_clients_exit(self, node, mocker, clock):
+        node.terminating = False  # run() has found the volume current
         client = MagicMock()
         client.poll.return_value = None
         client.send_signal.side_effect = lambda _: setattr(client.poll, "return_value", 0)
@@ -1351,6 +1352,18 @@ class TestNodeVPN:
 
         assert not list(tmp_path.glob("vpn_creds_*"))
 
+    def test_a_stop_removes_credentials_that_the_vpn_wait_left(self, node, mocker, tmp_path):
+        """A stop can land in the removal itself, between the check and the unlink."""
+        mocker.patch.dict(os.environ, {"VPN_USER": "made-up", "VPN_PASS": "made-up"})
+        mocker.patch("staker.node.tempfile.tempdir", str(tmp_path))
+        mocker.patch("staker.node.glob", return_value=["config/us1.tcp.ovpn"])
+        mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._vpn()
+
+        node.stop()
+
+        assert not list(tmp_path.glob("vpn_creds_*"))
+
 
 class TestNodeStart:
     """Tests for the start method."""
@@ -1541,6 +1554,24 @@ def test_main_stops_the_clients_of_a_node_that_fails(mocker):
     node.stop.assert_called_once_with()
 
 
+def test_main_fails_when_a_client_outlives_the_stop(mocker):
+    node = mocker.patch("staker.node.Node").return_value
+    node.kill_in_progress = node.starting_process = False
+    mocker.patch("staker.node.signal.signal")
+    node.run.side_effect = SystemExit
+    node._all_processes_are_dead.return_value = False
+
+    with pytest.raises(SystemExit) as end:
+        main()
+
+    assert end.value.code == 1
+
+    # An error ends with code 1 by itself, and its traceback has to stay
+    node.run.side_effect = OSError
+    with pytest.raises(OSError):
+        main()
+
+
 def test_a_stop_that_interrupts_a_print_reaches_the_clients(tmp_path):
     """Python lets no signal handler print then. Here the print waits for a reader."""
     client = """
@@ -1580,3 +1611,25 @@ node.main()
     _, errors = node.communicate(timeout=60)
     assert (node.returncode, errors.decode()) == (0, "")
     assert stopped is True
+
+
+def test_a_stop_during_the_first_update_takes_no_snapshot(node, mocker):
+    """The volume may be behind until update() answers, and its snapshot would be the newest."""
+    snap = node.snapshot
+    mocker.patch.object(snap, "instance_is_draining", return_value=True)
+    mocker.patch.object(snap, "update", side_effect=[SystemExit(), False, False])
+    force_create = mocker.patch.object(snap, "force_create")
+
+    with pytest.raises(SystemExit):
+        node.run()
+    node.stop()
+
+    force_create.assert_not_called()
+
+    # Once update() has found the volume current, a stop does take one
+    mocker.patch.object(snap, "backup", side_effect=SystemExit())
+    with pytest.raises(SystemExit):
+        node.run()
+    node.stop()
+
+    force_create.assert_called_once_with()
