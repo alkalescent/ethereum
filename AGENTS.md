@@ -14,7 +14,7 @@ make type      # ty check src tests
 make cov       # pytest with coverage (threshold enforced)
 ```
 
-`tests/test_guard.py` starts a node and waits until the duplicate guard halts its validator. `make cov` runs it with a stand-in for Prysm's validator. A pull request that changes the node, the image, a client version, or this test also runs it in the image with Prysm's own (`.github/workflows/guard.yml`).
+`tests/test_guard.py` starts a node and waits until the duplicate guard halts its validator. `make cov` runs it with a stand-in for Prysm's validator. A pull request that changes the node, the image, a client version, or this test also runs it in the image with Prysm's own (`.github/workflows/guard.yml`). Of Renovate's branches, only Prysm's do.
 
 ## Running Checks Locally
 

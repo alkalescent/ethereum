@@ -100,7 +100,7 @@ src/staker/
 ├── config.py       # Configuration constants and relay lists
 ├── environment.py  # Runtime abstraction (AWS vs local)
 ├── mev.py          # MEV relay selection and health checking
-├── node.py         # Main orchestrator — starts/monitors processes
+├── node.py         # Main orchestrator, starts and monitors processes
 ├── snapshot.py     # EBS snapshot management for persistence
 └── utils.py        # Utility functions (IP check, log coloring)
 ```
@@ -127,7 +127,7 @@ src/staker/
 | `BUILDER_URLS` | Builders and relays, separated by commas, that the validator asks for bids after the Gloas fork (see MEV Relays). Without one, it asks none | ❌ |
 | `BUILDER_MAX_PAYMENT` | How much of a payment that they only promise counts in a bid, in Gwei. Without it, none of it does | ❌ |
 
-`make run` takes `ETH_ADDR` from `config.env`, a file beside the `Makefile` that git ignores, and uses no VPN. To use one, add `VPN_USER` and `VPN_PASS` to the file and start the node with `scripts/run.sh`.
+`make run` takes `ETH_ADDR` from `config.env`, a file beside the `Makefile` that git ignores, and uses no VPN. To use one, add `VPN_USER` and `VPN_PASS` to the file and start the node with `scripts/run.sh`. Both need `/dev/net/tun` on the Docker host.
 
 ### Network Ports
 
@@ -151,7 +151,7 @@ make cov       # Run tests with coverage
 make build     # Build Docker image (Mainnet, amd64)
 make run       # Run Docker container
 make kill      # Stop container gracefully
-make deploy    # Deploy to AWS
+make deploy    # Deploy to AWS (DEPLOY_ENV=dev by default)
 ```
 
 ## 🔄 Dependencies
@@ -162,7 +162,7 @@ make deploy    # Deploy to AWS
 - **Release Age**: a release waits 7 days, also in a lock refresh (`exclude-newer` in `pyproject.toml`)
 - **Renovate Merges**: minor, patch, and digest updates of the packages, the Actions, and uv in one pull request, and the monthly `uv.lock` refresh, each once every check passes
 - **A Person Merges**: geth and Prysm, each after a read of its release notes, since a release can change the flags the node passes. Also majors, Python's next minor, and the Ubuntu base image
-- **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`
+- **MEV-Boost**: no pull request. `make update` takes the latest release of all three clients, and writes the hashes that a new MEV-Boost needs in `mev-boost.sha256`. On any branch but `master` or `main`, it also commits and pushes the result
 - **Lock Refresh**: the packages `pyproject.toml` names without a version (boto3, requests, and rich among them) get no pull request of their own, and move here with everything they bring in
 - **Checks**: Test, and a build of the image that is pushed nowhere, and that fails if a client does not know a flag that the node passes. The jobs that hold a write token or PyPI access skip Renovate's branches
 - **Releases**: an update's commit holds `[skip release]`, so merging it publishes no version. Those of geth and Prysm go without it, so that a node can get the new client with a version. Security updates need the repository's Dependabot alerts on
@@ -175,7 +175,7 @@ The node connects to multiple MEV relays for optimal block building:
 
 **Hoodi**: Flashbots, Aestus, bloXroute, Titan
 
-Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others.
+Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others. If fewer than two pass, it uses all of them.
 
 ### Gloas Fork
 
@@ -196,9 +196,11 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 2. Delete the `HALTED` file as root: `sudo rm ~/.eth2validators/HALTED`.
 3. Restart the node with `make kill` and `make run`.
 
+While the log says `Could not write` about that file, any restart ends the halt, so do step 1 first.
+
 A check can also end without an answer, for example when the beacon node ends. That halts nothing: the validator ends before it signs, the node starts its clients again, and the check runs again.
 
-The node also locks the file `NODE_LOCK` in that folder. A second node on the same machine ends with an error before it starts a client. So does a new node while a client of the last one still runs. The lock can't see a node on another machine.
+The node also locks the file `NODE_LOCK` in that folder. A second node with the same folder ends with an error before it starts a client. So does a new node while a client of the last one still runs. The lock can't see a node on another machine, or one with its own copy of the keys. Some shared folders know no locks: the log then says `Could not lock`, and the lock does not stop a second node.
 
 ### First Start
 
@@ -226,7 +228,7 @@ The node can't report that its own machine is off, so a service outside can do i
 4. Restart the node with `make kill` and `make run`.
 5. Look at the check after ten minutes. It must show a ping. While the node still catches up, its log says `No ping`, so look again later. A service can accept a wrong address without an error, and may warn only after a first ping.
 
-A notice of missed pings means one of these:
+A notice of missed pings usually means one of these:
 
 - The machine is off, asleep, or without internet.
 - The node doesn't run. After a reboot, it stays off until `make run`.
@@ -246,7 +248,7 @@ On AWS, the node backs its volume up in EBS snapshots:
 
 - It makes one every 30 days, and one more when the instance drains.
 - It deletes those older than 60 days, except the newest, the newest completed one, any that is still pending, and the ones that the SSM parameter, the launch template, or the running instance names.
-- It points the launch template at the latest one, so a new instance restores from it. The restored volume holds the validator's slashing protection history as of that snapshot, so nothing that was signed later is in it.
+- When it starts and when the instance drains, it points the launch template at the latest one that hasn't failed, so a new instance restores from it. While that snapshot is still pending, a launch fails. The restored volume holds the validator's slashing protection history as of that snapshot, so nothing that was signed later is in it.
 
 `make run` makes no backups.
 
@@ -256,4 +258,4 @@ On AWS, the node backs its volume up in EBS snapshots:
 
 ## 📄 License
 
-MIT License — see [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE) for details.
