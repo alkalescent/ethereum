@@ -6,6 +6,7 @@ consensus, validation, and MEV-boost processes for an Ethereum staking node.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import select
 import signal
@@ -178,6 +179,7 @@ class Node:
         self.attested_at: float | None = None
         self.most_recent: dict | None = None
         self.logs_file = env.get_logs_path()
+        self.wallet_lock: int | None = None
 
         os.makedirs(os.path.dirname(self.logs_file), exist_ok=True)
         with open(self.logs_file, "w") as _:
@@ -205,6 +207,8 @@ class Node:
             shell=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            # A client that outlives the node keeps the lock, and no new node starts beside it
+            pass_fds=() if self.wallet_lock is None else (self.wallet_lock,),
         )
         return process
 
@@ -316,6 +320,23 @@ class Node:
             # No config, no openvpn, or a stop: nobody else knows the path
             self._cleanup_creds(creds_path)
             raise
+
+    def _lock_wallet(self) -> None:
+        """End this process if another node, or a client of one, uses the same wallet.
+
+        Two validators with the same keys get them slashed. The lock is on the disk of the
+        wallet, so it can't see a node on another machine.
+        """
+        path = f"{os.path.dirname(self.halt_file)}/NODE_LOCK"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.wallet_lock = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(self.wallet_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"Another node, or a client that it left running, holds {path}")
+        except OSError as e:
+            # Some shared folders know no locks, and the node has to run there as well
+            print(Text(f"Could not lock {path}, so a second node could start: {e}", style="yellow"))
 
     def _cleanup_creds(self, path: str | None) -> None:
         """Remove credentials file if it exists.
@@ -744,6 +765,7 @@ def main() -> None:
     env = AWSEnvironment() if AWS else LocalEnvironment()
     snapshot = Snapshot() if AWS else NoOpSnapshotManager()
     node = Node(env=env, snapshot=snapshot)
+    node._lock_wallet()
 
     def handle_signal(*_) -> None:
         # The stop can't run in here: it prints, and Python lets no handler print while it

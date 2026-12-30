@@ -1518,6 +1518,29 @@ class TestPrefixedStream:
         assert [first, *stream.read_lines()][:3] == [b"one", b"two", b"three"]
 
 
+def test_a_second_node_on_the_same_wallet_starts_nothing(node):
+    """Not even after the first node has ended, while a client of it still runs."""
+    second = Node(env=node.env, snapshot=NoOpSnapshotManager())
+    node._lock_wallet()
+    with pytest.raises(SystemExit, match="NODE_LOCK"):
+        second._lock_wallet()
+    client = node._run_cmd([sys.executable, "-c", "import time; time.sleep(30)"])
+    os.close(node.wallet_lock)
+    try:
+        with pytest.raises(SystemExit, match="NODE_LOCK"):
+            second._lock_wallet()
+    finally:
+        client.kill()
+        client.wait()
+    second._lock_wallet()
+
+
+def test_a_folder_without_locks_does_not_keep_the_node_off(node, mocker, capsys):
+    mocker.patch("staker.node.fcntl.flock", side_effect=OSError(errno.ENOTSUP, "Not supported"))
+    node._lock_wallet()
+    assert "a second node could start" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
 def test_main_stops_the_node_on_a_signal(mocker, signum):
     """The handlers are in place before the first client starts, and act only once."""
@@ -1570,6 +1593,18 @@ def test_main_fails_when_a_client_outlives_the_stop(mocker):
     node.run.side_effect = OSError
     with pytest.raises(OSError):
         main()
+
+
+def test_main_starts_and_stops_nothing_without_the_lock(mocker):
+    node = mocker.patch("staker.node.Node").return_value
+    node._lock_wallet.side_effect = SystemExit
+
+    with pytest.raises(SystemExit):
+        main()
+
+    node.run.assert_not_called()
+    # The volume and the credentials are the other node's
+    node.stop.assert_not_called()
 
 
 def test_a_stop_that_interrupts_a_print_reaches_the_clients(tmp_path):
