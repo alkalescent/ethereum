@@ -198,6 +198,8 @@ Each time the validator starts, Prysm's doppelganger check looks for another val
 
 A check can also end without an answer, for example when the beacon node ends. That halts nothing: the validator ends before it signs, the node starts its clients again, and the check runs again.
 
+The node also locks the file `NODE_LOCK` in that folder. A second node on the same machine ends with an error before it starts a client. So does a new node while a client of the last one still runs. The lock can't see a node on another machine.
+
 ### First Start
 
 **Wait 26 minutes between the end of the old node and the start of the new version.** The first start of v0.6.1 or later finds the validator's database folder, `~/.eth2validators/db`, empty. The check then takes the last attestations of your own old node for another validator's, and the node halts the validator, unless four epochs have passed since. The same holds for any other start with that folder empty.
