@@ -35,7 +35,7 @@ make format            # auto-fix lint + format
 
 - `src/staker/`: core CLI module (node orchestration, config, environment, snapshots, MEV-boost, utils)
 - `tests/`: pytest unit tests
-- `scripts/`: utility scripts (build, deploy, QR codes, update), and the owner's own for a home server, which nothing calls (README, Home Server Scripts)
+- `scripts/`: utility scripts (build, deploy, QR codes, update, version), and the owner's own for a home server, which nothing calls (README, Home Server Scripts)
 - `vpn/`: setup of the VPN's files in the image
 - `pyproject.toml`: project config, dependencies, and tool settings
 - `Makefile`: build/test/lint/deploy commands
