@@ -84,6 +84,19 @@ def test_no_job_keeps_its_token_on_disk():
     assert kept == []
 
 
+def test_the_job_that_publishes_to_pypi_runs_no_build_code():
+    # Every package in the same job could ask for the token that uploads to PyPI
+    [publish] = [
+        job for job in jobs(WORKFLOWS / "release.yml").values() if "id-token: write" in job
+    ]
+
+    assert re.findall(r"uses: ([\w/-]+)@", publish) == [
+        "actions/download-artifact",
+        "pypa/gh-action-pypi-publish",
+    ]
+    assert "run:" not in publish
+
+
 def test_a_github_release_waits_for_the_pypi_upload():
     release = jobs(WORKFLOWS / "release.yml")["release"]
 
