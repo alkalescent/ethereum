@@ -38,7 +38,7 @@ packages = ["src/staker"]
 
 [dependency-groups]
 build = [
-    "geoip2",
+    "maxminddb",
 ]
 dev = [
     "pytest",

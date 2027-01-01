@@ -11,7 +11,7 @@ from multiprocessing import Pool
 from pathlib import Path
 from zipfile import ZipFile
 
-import geoip2.database
+import maxminddb
 import requests
 
 CONFIG_DIR = "config"
@@ -88,6 +88,9 @@ def geolocate(filename: str) -> str | None:
 
     Returns:
         The city name, or None if not found.
+
+    Raises:
+        LookupError: If the database does not hold the server's address.
     """
     with open(filename) as file:
         lines = file.readlines()
@@ -97,9 +100,11 @@ def geolocate(filename: str) -> str | None:
                 ip = line.split(" ")[1]
                 break
         if ip:
-            with geoip2.database.Reader(DB_PATH) as reader:
-                response = reader.city(ip)
-                return response.city.names.get("en")
+            with maxminddb.open_database(DB_PATH) as reader:
+                record = reader.get(ip)
+                if record is None:
+                    raise LookupError(f"{DB_PATH} does not hold {ip}")
+                return record.get("city", {}).get("names", {}).get("en")
     return None
 
 
