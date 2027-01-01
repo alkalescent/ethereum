@@ -154,6 +154,28 @@ make kill      # Stop container gracefully
 make deploy    # Deploy to AWS (DEPLOY_ENV=dev by default)
 ```
 
+### Home Server Scripts
+
+These are for a node on a machine at home. Each runs by hand, and the image has none of them.
+
+| Script | Purpose |
+|--------|---------|
+| `backup.sh` | Copies `~/.ethereum` and `~/.eth2` to drive `D:` from WSL. Stop the node first. The wallet folder, `~/.eth2validators`, is not in the copy |
+| `restore.sh` | Copies both back over the ones in the home folder. Stop the node first |
+| `sync.sh` | Prints how much of the chain Geth has, in percent, from the running container. It prints `NaN` once Geth is in sync |
+| `ddns.py` | Points a host name's A record in Route 53 at the public IP address of this network, once an hour until it is stopped. Needs `HOSTED_ZONE` in `config.env` and AWS credentials |
+| `wol.py` | Wakes the server over the network. Needs `MAC_ADDR` in `config.env` |
+| `exec.sh` | Notes on `ddns.py` as a Windows service. It runs nothing |
+
+Without Docker, `~/.eth2` also holds the validator's record of what it has signed. `restore.sh` then replaces that record with an older one, and a validator that starts with it can sign twice. With `make run`, the record is in `~/.eth2validators/db`, which neither script touches.
+
+The two Python scripts import packages that `uv.lock` does not hold:
+
+```bash
+uv run --with python-dotenv python scripts/ddns.py
+uv run --with python-dotenv --with wakeonlan python scripts/wol.py
+```
+
 ## 🔄 Dependencies
 
 [Renovate](https://docs.renovatebot.com/) keeps the packages, the GitHub Actions, and the image's base, geth, Prysm, and uv installer current. `.github/workflows/renovate.yml` runs it daily, after each run that passes on one of its branches, and on dispatch. It uses a GitHub App's token (the secrets `RENOVATE_APP_ID` and `RENOVATE_APP_PRIVATE_KEY`), and ends with a notice until both exist. `renovate.json` holds the rules:
