@@ -64,3 +64,22 @@ class TestGetPublicIp:
         urls = [f"https://{domain}" for domain in IP_CHECK_DOMAINS]
         assert [call.args[0] for call in get.call_args_list] == urls * 2
         mock_sleep.assert_called_once_with(1)
+
+    def test_alternates_domains(self, mocker):
+        # Both domains fail once each, then second succeeds
+        mock_response = MagicMock()
+        mock_response.text = "9.10.11.12"
+
+        mocker.patch(
+            "staker.utils.requests.get",
+            side_effect=[
+                requests.exceptions.RequestException("Fail 1"),
+                requests.exceptions.RequestException("Fail 2"),
+                mock_response,
+            ],
+        )
+        mocker.patch("builtins.print")
+
+        result = get_public_ip()
+
+        assert result == "9.10.11.12"

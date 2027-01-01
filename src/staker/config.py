@@ -20,6 +20,7 @@ BUILDER_MAX_PAYMENT: str = os.environ.get("BUILDER_MAX_PAYMENT", "")
 # Process management
 KILL_TIME: int = 30
 VPN_TIMEOUT: int = 10
+MAX_PEERS: int = 10
 RESTART_WAIT: int = 60  # Seconds before the restart after a run shorter than this
 EPOCH: int = 32 * 12  # Seconds in an epoch of 32 slots
 # Seconds before restarting a validator that is still up after a failed start: one epoch more
