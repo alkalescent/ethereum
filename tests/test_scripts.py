@@ -1,7 +1,9 @@
 """Tests for the shell scripts."""
 
 import re
+import runpy
 import shutil
+import socket
 import subprocess
 import sys
 from itertools import pairwise
@@ -245,3 +247,29 @@ case $1 in ssm) echo snap-1;; ec2) exit 254;; esac
     assert f" --names {network}_staking_snapshot " in parameter
     assert " --query Parameters[0].Value " in parameter
     assert " --snapshot-ids snap-1 " in snapshot
+
+
+@pytest.mark.parametrize("mac", ["00:1b:44:11:3a:b7", "00-1B-44-11-3A-B7", "001b44113ab7"])
+def test_the_wake_packet_holds_the_mac_address_16_times(mac, mocker, monkeypatch):
+    # The test reads no settings, and the packet goes nowhere
+    mocker.patch.dict(sys.modules, dotenv=mocker.Mock())
+    monkeypatch.setenv("MAC_ADDR", mac)
+    sock = mocker.patch("socket.socket").return_value.__enter__.return_value
+
+    runpy.run_path(str(SCRIPTS / "wol.py"))
+
+    sock.setsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    [(packet, (_, port))] = [call.args for call in sock.sendto.call_args_list]
+    assert packet == b"\xff" * 6 + bytes.fromhex("001b44113ab7") * 16
+    assert port == 9
+
+
+def test_a_wrong_mac_address_sends_no_packet(mocker, monkeypatch):
+    mocker.patch.dict(sys.modules, dotenv=mocker.Mock())
+    monkeypatch.setenv("MAC_ADDR", "00:1b:44:11:3a")
+    sock = mocker.patch("socket.socket")
+
+    with pytest.raises(ValueError, match="12 hexadecimal digits"):
+        runpy.run_path(str(SCRIPTS / "wol.py"))
+
+    sock.assert_not_called()

@@ -169,11 +169,11 @@ These are for a node on a machine at home. Each runs by hand, and the image has 
 
 Without Docker, `~/.eth2` also holds the validator's record of what it has signed. `restore.sh` then replaces that record with an older one, and a validator that starts with it can sign twice. With `make run`, the record is in `~/.eth2validators/db`, which neither script touches.
 
-The two Python scripts import packages that `uv.lock` does not hold:
+The two Python scripts import a package that `uv.lock` does not hold:
 
 ```bash
 uv run --with python-dotenv python scripts/ddns.py
-uv run --with python-dotenv --with wakeonlan python scripts/wol.py
+uv run --with python-dotenv python scripts/wol.py
 ```
 
 ## 🔄 Dependencies
