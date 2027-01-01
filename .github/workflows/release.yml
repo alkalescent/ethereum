@@ -58,17 +58,11 @@ jobs:
         gh api "repos/$GITHUB_REPOSITORY/git/refs" --silent \
           -f "ref=refs/tags/$NEW_TAG" -f "sha=$GITHUB_SHA"
 
-  publish:
-    name: Publish PyPI
+  build:
+    name: Build Distributions
     needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write  # Required for OIDC trusted publishing to PyPI
-    environment:
-      name: pypi
-      url: https://pypi.org/p/staker
     
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,6 +92,32 @@ jobs:
       run: |
         uv build --sdist
         uv build --wheel
+    
+    - name: Upload distributions
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: python-dist
+        path: dist/
+        if-no-files-found: error
+
+  publish:
+    name: Publish PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write  # Required for OIDC trusted publishing to PyPI
+    environment:
+      name: pypi
+      url: https://pypi.org/p/staker
+    
+    steps:
+    # This job can publish the package, so it runs no build code
+    - name: Download distributions
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: python-dist
+        path: dist/
     
     - name: Publish to PyPI
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
