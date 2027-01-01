@@ -97,6 +97,7 @@ def node(mocker, tmp_path):
     mocker.patch("staker.node.DOCKER", False)
     mocker.patch("staker.node.DEV", True)
     mocker.patch("staker.node.VPN", False)
+    mocker.patch("staker.node.Booster.get_relays", return_value=[])
     env = MockEnvironment(logs_path=str(tmp_path / "logs.txt"))
     return Node(env=env, snapshot=NoOpSnapshotManager())
 
@@ -1497,6 +1498,32 @@ class TestNodeStart:
         node.stop()
 
         client.send_signal.assert_called_once_with(signal.SIGINT)
+
+    def test_the_relays_hold_up_only_mev_boost(self, node, mocker):
+        """One that gives no answer takes 10 seconds, and the others need none of them."""
+        started = []
+        for name in ("_execution", "_consensus", "_validation"):
+            mocker.patch.object(node, name, side_effect=lambda name=name: started.append(name))
+        mocker.patch.object(node, "_add_process")
+        mocker.patch.object(
+            node.booster, "get_relays", side_effect=lambda: started.append("relays") or ["relay"]
+        )
+        mocker.patch.object(node, "_mev", side_effect=lambda: started.append(node.relays))
+
+        node._start()
+
+        assert started == ["_execution", "_consensus", "_validation", "relays", ["relay"]]
+
+    def test_a_stop_during_the_relay_test_reaches_the_running_clients(self, node, mocker, client):
+        for name in ("_execution", "_consensus", "_validation"):
+            mocker.patch.object(node, name, return_value=client)
+        mocker.patch.object(node.booster, "get_relays", side_effect=SystemExit)
+
+        with pytest.raises(SystemExit):
+            node._start()
+        node.stop()
+
+        assert client.send_signal.call_args_list == [mocker.call(signal.SIGINT)] * 3
 
     @pytest.mark.parametrize("vpn", [False, True])
     def test_a_stop_while_a_process_starts_reaches_it(

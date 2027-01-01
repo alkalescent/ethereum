@@ -397,7 +397,8 @@ class Node:
         """Start all node processes.
 
         Optionally connects to VPN first, then starts execution, consensus,
-        validation, and MEV-boost processes. A halted validator stays off.
+        validation, and, once the relays are tested, MEV-boost processes. A halted
+        validator stays off.
         """
         self.processes = []
         self.streams = []
@@ -411,6 +412,9 @@ class Node:
             self._show_halt()
         else:
             self._add_process(self._validation(), VALIDATION_PREFIX)
+        # Only MEV-Boost needs the answer, and each relay that gives none takes 10 seconds. The
+        # others' output stays in their pipes until then.
+        self.relays = self.booster.get_relays()
         self._add_process(self._mev(), "+++ MEV_BOOST +++")
 
     def _print_line(self, prefix: str, line: bytes) -> str | None:
@@ -714,7 +718,6 @@ class Node:
 
         while True:
             self.most_recent = self.snapshot.backup()
-            self.relays = self.booster.get_relays()
             self._start()
             # The first ping comes an interval later, so clients that keep ending send none
             started_at = self.pinged_at = monotonic()
