@@ -118,4 +118,7 @@ jobs:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GH_REPO: ${{ github.repository }}
         TAG: ${{ needs.version.outputs.new_version }}
-      run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+      # A second run of this job can find the release already made
+      run: |
+        gh release view "$TAG" > /dev/null ||
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
