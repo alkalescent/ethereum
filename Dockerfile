@@ -50,32 +50,12 @@ RUN make ci && make lint && make cov && touch /tmp/.tests_passed
 # =============================================================================
 FROM base AS deploy
 
-# Install the node's Python dependencies
-COPY pyproject.toml uv.lock README.md Makefile ./
-RUN make ci DEPLOY=1
-
 # Checks a client against its publisher's signature
 COPY scripts/verify.sh /usr/local/bin/verify
 
-# Download geth (execution) - single layer to avoid orphaned archives
-# GETH_SIGNER is the Linux Builder key on https://geth.ethereum.org/downloads
-ARG GETH_VERSION
-ARG GETH_COMMIT
-ARG GETH_SIGNER="FDE5A1A044FA13D2F7ADA019A61A13569BA28146"
+# The clients come first, the largest before the others. A build downloads a client again only
+# if its version, or a layer above it, has changed.
 ENV PLATFORM_ARCH="linux-${ARCH}"
-# The archive's name has the first 8 characters of the commit
-RUN GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-$(printf '%.8s' "${GETH_COMMIT}")" && \
-    GETH_URL="https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
-    mkdir -p "${EXEC_DIR}" && \
-    cd "${EXEC_DIR}" && \
-    curl -fLO "${GETH_URL}" && \
-    curl -fLo "${GETH_ARCHIVE}.tar.gz.sig" "${GETH_URL}.asc" && \
-    verify "${GETH_SIGNER}" "${GETH_ARCHIVE}.tar.gz" && \
-    tar -xvzf "${GETH_ARCHIVE}.tar.gz" && \
-    mv "${GETH_ARCHIVE}/geth" "${GETH_ARCHIVE}/COPYING" . && \
-    rm -rf "${GETH_ARCHIVE}"* && \
-    chmod +x geth
-ENV PATH="${PATH}:${EXEC_DIR}"
 
 # Download prysm (consensus)
 # PRYSM_SIGNER is the key in Prysm's own https://github.com/OffchainLabs/prysm/blob/develop/prysm.sh
@@ -107,6 +87,25 @@ RUN PRYSM_URL="https://github.com/OffchainLabs/prysm/releases/download/v${PRYSM_
     chmod +x beacon-chain validator prysmctl
 ENV PATH="${PATH}:${PRYSM_DIR}"
 
+# Download geth (execution) - single layer to avoid orphaned archives
+# GETH_SIGNER is the Linux Builder key on https://geth.ethereum.org/downloads
+ARG GETH_VERSION
+ARG GETH_COMMIT
+ARG GETH_SIGNER="FDE5A1A044FA13D2F7ADA019A61A13569BA28146"
+# The archive's name has the first 8 characters of the commit
+RUN GETH_ARCHIVE="geth-${PLATFORM_ARCH}-${GETH_VERSION}-$(printf '%.8s' "${GETH_COMMIT}")" && \
+    GETH_URL="https://gethstore.blob.core.windows.net/builds/${GETH_ARCHIVE}.tar.gz" && \
+    mkdir -p "${EXEC_DIR}" && \
+    cd "${EXEC_DIR}" && \
+    curl -fLO "${GETH_URL}" && \
+    curl -fLo "${GETH_ARCHIVE}.tar.gz.sig" "${GETH_URL}.asc" && \
+    verify "${GETH_SIGNER}" "${GETH_ARCHIVE}.tar.gz" && \
+    tar -xvzf "${GETH_ARCHIVE}.tar.gz" && \
+    mv "${GETH_ARCHIVE}/geth" "${GETH_ARCHIVE}/COPYING" . && \
+    rm -rf "${GETH_ARCHIVE}"* && \
+    chmod +x geth
+ENV PATH="${PATH}:${EXEC_DIR}"
+
 # Download mev-boost. Its releases are not signed, so mev-boost.sha256 holds the hashes of the
 # version's archives, and scripts/update.py changes the two together
 ARG MEVBOOST_VERSION
@@ -119,6 +118,10 @@ RUN cd "${MEV_DIR}" && \
     rm -f "${MEV_ARCHIVE}.tar.gz" README.md && \
     chmod +x mev-boost
 ENV PATH="${PATH}:${MEV_DIR}"
+
+# Install the node's Python dependencies
+COPY pyproject.toml uv.lock Makefile ./
+RUN make ci DEPLOY=1
 
 # Setup VPN configs (if VPN=true)
 # Install build deps, run setup, clean up - all in one layer to avoid bloat
