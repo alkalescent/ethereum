@@ -169,11 +169,11 @@ These are for a node on a machine at home. Each runs by hand, and the image has 
 
 Without Docker, `~/.eth2` also holds the validator's record of what it has signed. `restore.sh` then replaces that record with an older one, and a validator that starts with it can sign twice. With `make run`, the record is in `~/.eth2validators/db`, which neither script touches.
 
-The two Python scripts import packages that `uv.lock` does not hold:
+The two Python scripts import a package that `uv.lock` does not hold:
 
 ```bash
 uv run --with python-dotenv python scripts/ddns.py
-uv run --with python-dotenv --with wakeonlan python scripts/wol.py
+uv run --with python-dotenv python scripts/wol.py
 ```
 
 ## 🔄 Dependencies
@@ -197,7 +197,7 @@ The node connects to multiple MEV relays for optimal block building:
 
 **Hoodi**: Flashbots, Aestus, bloXroute, Titan
 
-Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others. If fewer than two pass, it uses all of them.
+Before each start of MEV-Boost, while the other clients already start, the node tests all of them and leaves out those that fail a request. With a VPN the tests go through it, as MEV-Boost's own requests do. Among six or more, it also leaves out one that takes much longer than the others. If fewer than two pass, it uses all of them.
 
 ### Gloas Fork
 
