@@ -114,8 +114,8 @@ jobs:
     
     steps:
     - name: Create Release
-      uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-      with:
-        tag_name: ${{ needs.version.outputs.new_version }}
-        generate_release_notes: true
-        draft: false
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.version.outputs.new_version }}
+      run: gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
