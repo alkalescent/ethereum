@@ -38,10 +38,12 @@ class MockEnvironment(Environment):
         logs_path: str = "/tmp/test.log",
         data_prefix: str = "/tmp",
         colored: bool = True,
+        snapshots: bool = False,
     ) -> None:
         self._logs_path = logs_path
         self._data_prefix = data_prefix
         self._colored = colored
+        self._snapshots = snapshots
 
     def get_logs_path(self) -> str:
         return self._logs_path
@@ -49,8 +51,14 @@ class MockEnvironment(Environment):
     def get_data_prefix(self) -> str:
         return self._data_prefix
 
+    def get_p2p_host_dns(self, is_dev: bool) -> str | None:
+        return None
+
     def use_colored_logs(self) -> bool:
         return self._colored
+
+    def should_manage_snapshots(self) -> bool:
+        return self._snapshots
 
 
 def ended_output(output: bytes = b""):
@@ -125,6 +133,33 @@ class TestNodeInit:
         assert node.prysm_data_dir == "/mnt/ebs/.eth2"
         assert node.prysm_wallet_dir == "/mnt/ebs/.eth2validators/prysm-wallet-v2"
 
+    @pytest.fixture
+    def mock_deps(self, mocker, tmp_path):
+        """Set up mocked dependencies."""
+        mocker.patch("staker.node.DOCKER", False)
+        mocker.patch("staker.node.DEV", True)
+        logs_file = tmp_path / "logs.txt"
+        return MockEnvironment(logs_path=str(logs_file))
+
+    def test_initializes_with_environment(self, mock_deps):
+        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
+        assert node.env == mock_deps
+
+    def test_initializes_with_snapshot_manager(self, mock_deps):
+        snapshot = NoOpSnapshotManager()
+        node = Node(env=mock_deps, snapshot=snapshot)
+        assert node.snapshot == snapshot
+
+    def test_creates_logs_file(self, mock_deps):
+        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
+        assert os.path.exists(node.logs_file)
+
+    def test_sets_correct_data_dirs(self, mock_deps, mocker):
+        mocker.patch("staker.node.platform", "linux")
+        node = Node(env=mock_deps, snapshot=NoOpSnapshotManager())
+        assert ".ethereum" in node.geth_data_dir
+        assert ".eth2" in node.prysm_data_dir
+
 
 class TestNodeProcesses:
     """Tests for Node process management."""
@@ -148,6 +183,14 @@ class TestNodeProcesses:
         assert node._run_cmd(["true", builders, "--hoodi"]).wait() == 0
 
         assert capsys.readouterr().out == "Running cmd: true --builder-urls=*** --hoodi\n"
+
+    def test_run_cmd_starts_process(self, node, mocker):
+        mock_popen = MagicMock()
+        mocker.patch("staker.node.subprocess.Popen", return_value=mock_popen)
+
+        result = node._run_cmd(["echo", "test"])
+
+        assert result == mock_popen
 
 
 class TestNodeLogging:
@@ -1004,6 +1047,15 @@ time.sleep(60)
 
         node.snapshot.force_create.assert_not_called()
 
+    def test_stop_calls_handle_gracefully(self, node, mocker):
+        """Verify stop calls handle_gracefully."""
+        mock_handle = mocker.patch.object(node, "_handle_gracefully")
+        mocker.patch("staker.node.exit")
+
+        node.stop()
+
+        mock_handle.assert_called_once()
+
 
 class TestNodeRun:
     """Tests for the main run loop."""
@@ -1126,6 +1178,19 @@ class TestNodeRun:
 
         assert signals == [(signal.SIGINT, 1001.0), (signal.SIGTERM, 1001.0 + KILL_TIME)]
         restart.assert_not_called()
+
+    def test_run_starts_processes(self, node, mocker):
+        """Test run starts all processes."""
+        mocker.patch.object(node.snapshot, "backup")
+        mocker.patch.object(node.booster, "get_relays", return_value=[])
+        mock_start = mocker.patch.object(node, "_start", return_value=([], []))
+        mocker.patch("staker.node.select.select", side_effect=KeyboardInterrupt)
+        mocker.patch.object(node, "_handle_gracefully")
+
+        with pytest.raises(KeyboardInterrupt):
+            node.run()
+
+        mock_start.assert_called()
 
 
 class TestNodeVPNWait:
@@ -1311,6 +1376,28 @@ class TestNodeClientProcesses:
         # Check that comma-separated relays are present
         relay_arg_idx = call_args.index("-relays") + 1
         assert "relay1" in call_args[relay_arg_idx]
+
+    def test_execution_includes_hoodi_for_dev(self, node, mocker):
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._execution()
+
+        call_args = mock_run.call_args[0][0]
+        assert "--hoodi" in call_args
+
+    def test_execution_includes_datadir_for_docker(self, node, mocker):
+        mocker.patch("staker.node.DOCKER", True)
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._execution()
+
+        call_args = mock_run.call_args[0][0]
+        assert any("--datadir=" in arg for arg in call_args)
+
+    def test_consensus_includes_checkpoint_sync(self, node, mocker):
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._consensus()
+
+        call_args = mock_run.call_args[0][0]
+        assert any("checkpoint-sync-url" in arg for arg in call_args)
 
 
 class TestNodeVPN:
@@ -1517,6 +1604,28 @@ class TestPrefixedStream:
 
         assert [first, *stream.read_lines()][:3] == [b"one", b"two", b"three"]
 
+    def test_fileno_delegates_to_inner_stream(self):
+        """Test fileno() delegates to the wrapped stream."""
+        from staker.node import PrefixedStream
+
+        inner = MagicMock()
+        inner.fileno.return_value = 5
+        stream = PrefixedStream(inner, "PREFIX")
+
+        result = stream.fileno()
+
+        assert result == 5
+        inner.fileno.assert_called_once()
+
+    def test_prefix_attribute(self):
+        """Test prefix is stored correctly."""
+        from staker.node import PrefixedStream
+
+        inner = MagicMock()
+        stream = PrefixedStream(inner, "+++ GETH +++")
+
+        assert stream.prefix == "+++ GETH +++"
+
 
 def test_a_second_node_on_the_same_wallet_starts_nothing(node):
     """Not even after the first node has ended, while a client of it still runs."""
@@ -1668,3 +1777,52 @@ def test_a_stop_during_the_first_update_takes_no_snapshot(node, mocker):
     node.stop()
 
     force_create.assert_called_once_with()
+
+
+class TestNodeProductionMode:
+    """Tests for production mode (DEV=False)."""
+
+    @pytest.fixture
+    def node(self, mocker, tmp_path):
+        mocker.patch("staker.node.DOCKER", True)
+        mocker.patch("staker.node.DEV", False)  # Production mode
+        logs_file = tmp_path / "logs.txt"
+        env = MockEnvironment(logs_path=str(logs_file))
+        return Node(env=env, snapshot=NoOpSnapshotManager())
+
+    def test_execution_includes_mainnet(self, node, mocker):
+        """Test execution uses --mainnet in production."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._execution()
+
+        call_args = mock_run.call_args[0][0]
+        assert "--mainnet" in call_args
+        assert "--hoodi" not in call_args
+
+    def test_consensus_includes_mainnet(self, node, mocker):
+        """Test consensus uses --mainnet in production."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._consensus()
+
+        call_args = mock_run.call_args[0][0]
+        assert "--mainnet" in call_args
+        assert "--hoodi" not in call_args
+
+    def test_validation_includes_mainnet(self, node, mocker):
+        """Test validation uses --mainnet in production."""
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._validation()
+
+        call_args = mock_run.call_args[0][0]
+        assert "--mainnet" in call_args
+        assert "--hoodi" not in call_args
+
+    def test_mev_includes_mainnet(self, node, mocker):
+        """Test mev-boost uses -mainnet in production."""
+        node.relays = ["http://relay"]
+        mock_run = mocker.patch.object(node, "_run_cmd", return_value=MagicMock())
+        node._mev()
+
+        call_args = mock_run.call_args[0][0]
+        assert "-mainnet" in call_args
+        assert "-hoodi" not in call_args

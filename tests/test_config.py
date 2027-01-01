@@ -4,7 +4,15 @@ import os
 
 from rich.style import Style
 
-from staker.config import DEV, LOG_STYLES, RELAYS, RELAYS_HOODI, RELAYS_MAINNET, get_env_bool
+from staker.config import (
+    DEV,
+    DOCKER,
+    LOG_STYLES,
+    RELAYS,
+    RELAYS_HOODI,
+    RELAYS_MAINNET,
+    get_env_bool,
+)
 
 
 class TestGetEnvBool:
@@ -45,3 +53,25 @@ class TestConstants:
             assert RELAYS == RELAYS_HOODI
         else:
             assert RELAYS == RELAYS_MAINNET
+
+    def test_log_styles_has_expected_keys(self):
+        expected_keys = [
+            "OPENVPN",
+            "EXECUTION",
+            "CONSENSUS",
+            "VALIDATION",
+            "MEV_BOOST",
+            "INFO",
+            "ERROR",
+        ]
+        for key in expected_keys:
+            assert key in LOG_STYLES
+
+    def test_relays_mainnet_not_empty(self):
+        assert len(RELAYS_MAINNET) > 0
+
+    def test_relays_hoodi_not_empty(self):
+        assert len(RELAYS_HOODI) > 0
+
+    def test_docker_is_bool(self):
+        assert isinstance(DOCKER, bool)

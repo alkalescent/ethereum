@@ -506,3 +506,15 @@ class TestSnapshot:
         return ClientError(
             {"Error": {"Code": "InvalidInstance", "Message": "API error"}}, "GetLaunchTemplateData"
         )
+
+    def test_get_param_returns_none_on_error(self, mock_boto3, mocker):
+        mock_ssm = MagicMock()
+        mock_ssm.get_parameter.side_effect = ClientError(
+            {"Error": {"Code": "ParameterNotFound", "Message": "Not found"}}, "GetParameter"
+        )
+        mocker.patch("staker.snapshot.boto3.client", return_value=mock_ssm)
+
+        snapshot = Snapshot()
+        result = snapshot._get_param()
+
+        assert result is None
