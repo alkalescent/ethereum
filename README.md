@@ -197,7 +197,7 @@ The node connects to multiple MEV relays for optimal block building:
 
 **Hoodi**: Flashbots, Aestus, bloXroute, Titan
 
-Before each start of the clients, the node tests all of them and leaves out those that fail a request. Among six or more, it also leaves out one that takes much longer than the others. If fewer than two pass, it uses all of them.
+Before each start of MEV-Boost, while the other clients already start, the node tests all of them and leaves out those that fail a request. With a VPN the tests go through it, as MEV-Boost's own requests do. Among six or more, it also leaves out one that takes much longer than the others. If fewer than two pass, it uses all of them.
 
 ### Gloas Fork
 
