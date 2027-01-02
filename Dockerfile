@@ -3,7 +3,7 @@
 # =============================================================================
 # BASE STAGE - Common setup for all stages
 # =============================================================================
-FROM ubuntu:24.04 AS base
+FROM ubuntu:26.04 AS base
 
 # Configure home dir
 ENV HOME="/root"
